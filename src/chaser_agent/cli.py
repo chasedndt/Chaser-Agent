@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -290,6 +291,18 @@ def run_serve_command(args: argparse.Namespace) -> int:
         print(f"Agent tools: {len(agent.toolbox.ids())}. Workflows: {', '.join(agent.workflows)}. Packs: {len(agent.loaded_packs)}.")
         print("Sending mail, publishing, paying and deploying have no route through this service.")
     print("Local Pocket Alba voice: configured" if server.voice else "Local Pocket Alba voice: not configured")
+    if getattr(args, "harness", None):
+        if agent is None:
+            print("error: --harness needs the agent loop (drop --review-only)", file=sys.stderr)
+            return 2
+        key = os.environ.pop(args.harness_key_env, "")   # taken out of the environment so nothing launched inherits it
+        try:
+            from chaser_agent import harness_http
+            harness = harness_http.start(agent, args.harness, key)
+        except (OSError, ValueError) as exc:
+            print(f"error: harness listener failed: {exc}", file=sys.stderr)
+            return 2
+        print(f"OpenAI-compatible harness: http://{args.harness}/v1 (models chaser/<workflow>; key from {args.harness_key_env})")
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
@@ -570,6 +583,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--pack", action="append", default=[], help="Operator-named pack file adding tools and workflows. Repeatable.")
     serve.add_argument("--claude-model", default="sonnet", help="Model for the claude-cli reasoning route.")
     serve.add_argument("--memory-limit-mb", type=int, default=0, help="Cap each process at this much memory, and the service with its children at three times that.")
+    serve.add_argument("--harness", metavar="HOST:PORT", help="Also serve an OpenAI-compatible endpoint (chaser/<workflow> models, no tools) so another app can use Chaser as its model.")
+    serve.add_argument("--harness-key-env", default="CHASER_HARNESS_KEY", help="Environment variable holding the harness key (at least 32 characters).")
     serve.set_defaults(func=run_serve_command)
 
     from chaser_agent.agent_cli import add_agent_commands, add_decide_command
