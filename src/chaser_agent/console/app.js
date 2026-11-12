@@ -27,6 +27,7 @@
     recall_output: 'Re-read an earlier result', update_plan: 'Updated the plan', memory_search: 'Checked reviewed memory', memory_propose: 'Proposed a memory',
     mail_accounts: 'Checked mail identities', mail_outbox: 'Checked the outbox', mail_search: 'Searched mail', mail_read: 'Read an email', mail_create_draft: 'Prepared a mail draft, not sent',
     graph_record: 'Recorded this in the knowledge graph',
+    // A pack's own tools show the description the pack registered with them; none are named here.
   };
 
   // Rows say what happened. A request hasn't happened yet.
@@ -339,7 +340,7 @@
       row.prepend(send);
       box.append(body, input, row);
     } else {
-      body.append(el('h3', '', 'Say yes to this exact action?'), el('p', '', ASK_TEXT[pending.tool] || TOOL_TEXT[pending.tool] || pending.tool));
+      body.append(el('h3', '', 'Say yes to this exact action?'), el('p', '', ASK_TEXT[pending.tool] || TOOL_TEXT[pending.tool] || pending.description || pending.tool));
       if (pending.args.title) body.append(el('strong', '', pending.args.title));
       if (pending.args.text) body.append(el('p', '', pending.args.text));
       const exact = el('details');
@@ -416,7 +417,7 @@
     $('stop').hidden = !(active || session.pending);
     $('input').placeholder = session.pending ? 'Answer in the box above' : 'Tell Chaser what to do next';
 
-    if (session.pending) setNow(session.pending.kind === 'question' ? session.pending.question : `${ASK_TEXT[session.pending.tool] || TOOL_TEXT[session.pending.tool] || session.pending.tool}?`);
+    if (session.pending) setNow(session.pending.kind === 'question' ? session.pending.question : `${ASK_TEXT[session.pending.tool] || TOOL_TEXT[session.pending.tool] || session.pending.description || session.pending.tool}?`);
     else if (session.status === 'finished' && session.final_answer) setNow(session.final_answer);
     else if (session.error && !active) setNow(session.error);
     else if (session.status === 'reasoning' && lastThought) setNow(lastThought);
