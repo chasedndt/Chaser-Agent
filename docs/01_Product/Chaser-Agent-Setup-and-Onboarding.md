@@ -30,6 +30,7 @@
 | `chaser approve [SESSION]`, `chaser reject [SESSION]` | Shows the exact request and its digest, then signs the decision "Name (terminal)". With one approval waiting, no id is needed. `chaser decide` still works. |
 | `chaser receipt [SESSION]` | Reads the session's event log from disk and re-derives every hash, so it doesn't trust the running service: an edited line shows as "Chain broken at event N". Lists each approval with its signer and whether its digest matches the request, the tools run, and a SHA-256 of every file the session wrote. `--json` for scripts. `/receipt` in chat does the same. |
 | `chaser channels` | Telegram and Discord (below): `add`, `test`, `remove`, `run` in the foreground. |
+| `chaser mcp` | Tools from MCP servers: `add`, `tools`, `list`, `remove`. Allowlisted per server; tools that act ask before every call, in every mode. See [MCP client](../05_Runtime_Adapters/MCP-Client.md). |
 | `chaser stop` | The kill switch: cancels every session that is working or waiting. The service keeps running; nothing is deleted. `/stopall` does the same from a channel. |
 | `chaser voice` | `status`, or `set FOLDER` to point at a pinned offline speech model; then `/voice` in chat. |
 | `chaser status` | Running or not, every route's state, sessions, what's waiting, start at sign-in. Same as `chaser gateway status`. |

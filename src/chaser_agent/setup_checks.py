@@ -205,7 +205,7 @@ def _token_exposed(path: Path) -> list[str]:
 
 def security(settings: dict[str, Any] | None = None, *, environ: dict[str, str] | None = None) -> dict[str, Any]:
     """`chaser doctor --security`: what an attacker or a mistake could reach."""
-    from chaser_agent import channels, model_providers
+    from chaser_agent import channels, mcp_servers, model_providers
     from chaser_agent.agent.guards import Limits
 
     settings = settings or chaser_home.load()
@@ -222,7 +222,8 @@ def security(settings: dict[str, Any] | None = None, *, environ: dict[str, str] 
                     f"Readable by {', '.join(exposed)}" if exposed else ("Only this account can read it" if token.exists() else "Not created yet"),
                     "chaser doctor --fix makes the data folder private again" if exposed else None))
     in_env = sorted({p.key_env for p in model_providers.CATALOGUE if p.key_env and environ.get(p.key_env)}
-                    | {c["env"] for c in channels.PLATFORMS.values() if environ.get(c["env"])})
+                    | {c["env"] for c in channels.PLATFORMS.values() if environ.get(c["env"])}
+                    | {mcp_servers.token_variable(n) for n in mcp_servers.servers(settings) if environ.get(mcp_servers.token_variable(n))})
     rows.append(row("env_keys", "No keys left in the environment", WARN if in_env else OK,
                     f"Set here: {', '.join(in_env)}" if in_env else "None found",
                     "Programs started from this shell can read them. Save them with chaser model, chaser key or chaser channels add instead, "
@@ -239,6 +240,8 @@ def security(settings: dict[str, Any] | None = None, *, environ: dict[str, str] 
     rows.append(row("timeout", "Unanswered approvals become a no", OK if limits.approval_timeout_minutes else WARN,
                     f"After {limits.approval_timeout_minutes} minutes" if limits.approval_timeout_minutes else "Never: they wait forever",
                     None if limits.approval_timeout_minutes else "chaser limits set approval_timeout_minutes 60"))
+    state, detail, mcp_fix = mcp_servers.security_summary(settings, environ)
+    rows.append(row("mcp", "MCP servers: allowlisted tools, approval on every call that acts", state, detail, mcp_fix))
     packs = settings.get("packs") or []
     rows.append(row("packs", "Packs are files you chose", OK if not packs else INFO,
                     "None loaded" if not packs else f"{len(packs)} loaded at start; each file's SHA-256 is recorded when it loads: "

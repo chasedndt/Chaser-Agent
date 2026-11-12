@@ -207,7 +207,7 @@ class Chat:
 
     def set_mode(self, mode: str) -> None:
         words = {"ask": "asks before anything that needs your yes", "plan": "only reads and plans; nothing that changes or sends runs",
-                 "bypass": "says yes to every approval itself; each is still in the receipt as automatic"}
+                 "bypass": "says yes to approvals itself, except calls that reach outside this computer; each is still in the receipt as automatic"}
         if not mode:
             self.say(f"  Mode: {self.paint(self.mode, 'fail' if self.mode == 'bypass' else 'teal')}: {words[self.mode]}. /mode ask, plan or bypass", "dim")
             return
@@ -216,7 +216,7 @@ class Chat:
             return
         if mode == "bypass":
             self.card([self.paint("Bypass mode lets Chaser act without asking you, in this session only.", "head"),
-                       "Every automatic yes is still written to the receipt. Messaging channels can never turn this on."],
+                       "Every automatic yes is still written to the receipt. Tools that reach outside this computer, such as MCP servers' tools, still ask every time. Messaging channels can never turn this on."],
                       title=self.paint("Bypass", "fail"), tone="fail")
             if self.ask(self.paint("  type bypass to confirm ❯ ", "fail")).strip().lower() != "bypass":
                 self.say("  Still in " + self.mode + " mode.", "dim")

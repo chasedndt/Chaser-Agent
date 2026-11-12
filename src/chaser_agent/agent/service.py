@@ -29,6 +29,25 @@ GENERAL = WorkflowSpec(
 )
 
 
+def general_workflow(extra_grants: list[str] | tuple[str, ...] = ()) -> WorkflowSpec:
+    """The general workflow, granted the MCP tools the operator allowed. Packs' own workflows don't get them."""
+    if not extra_grants:
+        return GENERAL
+    return WorkflowSpec(workflow_id=GENERAL.workflow_id, title=GENERAL.title, instructions=GENERAL.instructions,
+                        grants=BASE_GRANTS | frozenset(extra_grants), max_steps=GENERAL.max_steps)
+
+
+def add_mcp_tools(toolbox: Toolbox, settings: dict[str, Any]) -> Any:
+    """Register the allowed, pinned tools of every MCP server in settings. No server is contacted until a call."""
+    from chaser_agent.mcp_servers import McpToolset
+
+    toolset = McpToolset(settings)
+    toolset.register(toolbox)
+    for problem in toolset.problems:
+        print(f"[chaser] MCP: {problem}", file=sys.stderr)
+    return toolset
+
+
 def load_pack(path: Path, runtime: AgentRuntime) -> dict[str, Any]:
     """Run one operator-named pack's register(runtime). Its hash goes in the receipt."""
     if not path.is_file():
@@ -111,8 +130,10 @@ def build_runtime(data_dir: Path, *, packs: tuple[Path, ...] = (), claude_model:
     from chaser_agent import chaser_home
     from chaser_agent.agent.guards import Limits
 
-    runtime.limits = Limits.from_settings(chaser_home.load().get("limits"))
+    settings = chaser_home.load()
+    runtime.limits = Limits.from_settings(settings.get("limits"))
     _start_approval_sweeper(runtime)
-    runtime.add_workflow(GENERAL)
+    runtime.mcp = add_mcp_tools(toolbox, settings)
+    runtime.add_workflow(general_workflow(runtime.mcp.tool_ids))
     runtime.loaded_packs = [load_pack(path, runtime) for path in packs]
     return runtime

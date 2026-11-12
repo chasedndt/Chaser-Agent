@@ -61,7 +61,7 @@ WhatsApp and Microsoft Teams are next; both need a hosted relay, because their o
 |---|---|
 | Channels | Telegram, Discord, Slack, email, Signal, Matrix. WhatsApp and Teams need a hosted relay. |
 | Schedules, recurring briefings | Not yet. |
-| MCP servers | Not yet. |
+| MCP servers | stdio and Streamable HTTP, tools only. Allowlisted per server; tools that act ask before every call. See [MCP client](docs/05_Runtime_Adapters/MCP-Client.md). |
 | Computer use (mouse and keyboard) | In development behind the HUD's stop and take-over controls. |
 | Outcome scorecard (which model your accepted work favours) | Runs in ChaseOS. Not yet in this build. |
 | Signed installers | Waiting on a code-signing certificate. |

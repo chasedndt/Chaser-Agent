@@ -39,6 +39,7 @@ ACTIVE_STATES = frozenset({"queued", "reasoning", "running_tool"})
 RESUMABLE_STATES = frozenset({"finished", "failed", "cancelled", "budget_stopped", "interrupted"})
 # How much a session may act without asking. "ask" is the default; "plan" runs only read-only tools;
 # "bypass" says yes to every approval itself, and each of those is still written to the receipt as automatic.
+# Neither bypass nor "always allow" covers an external_effect tool: each of those calls waits for a person.
 PERMISSION_MODES = ("ask", "plan", "bypass")
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 MAX_IMAGES_PER_MESSAGE = 4
@@ -341,7 +342,13 @@ class AgentRuntime:
             self._logs[session_id].append(
                 "approval_decided", approval_id=approval_id, digest=digest, decision=decision, decided_by=decided_by,
             )
-            if remember and decision == "approve" and pending["tool"] not in session.setdefault("always_allow", []):
+            known = self.toolbox.get(pending["tool"])
+            external = known is not None and known.side_effect_class == "external_effect"
+            if remember and decision == "approve" and external:
+                # Each call that reaches beyond this computer needs its own yes; "always allow" is refused and recorded.
+                self._logs[session_id].append("tool_always_allow_refused", tool=pending["tool"], decided_by=decided_by,
+                                              reason="external_effect tools need a yes on every call")
+            elif remember and decision == "approve" and pending["tool"] not in session.setdefault("always_allow", []):
                 session["always_allow"].append(pending["tool"])
                 self._logs[session_id].append("tool_always_allowed", tool=pending["tool"], decided_by=decided_by)
             self._save(session)
@@ -716,7 +723,8 @@ class AgentRuntime:
                 continue
             with self._lock:
                 session["tool_counts"][tool.tool_id] = session["tool_counts"].get(tool.tool_id, 0) + 1
-            if tool.requires_approval and (mode == "bypass" or tool.tool_id in session.get("always_allow", [])):
+            auto = mode == "bypass" or tool.tool_id in session.get("always_allow", [])
+            if tool.requires_approval and auto and tool.side_effect_class != "external_effect":
                 digest = args_digest(tool.tool_id, action.args)
                 approval_id = f"ap-{secrets.token_hex(6)}"
                 policy = "bypass mode" if mode == "bypass" else "always allowed this session"

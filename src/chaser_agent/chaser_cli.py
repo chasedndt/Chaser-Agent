@@ -10,6 +10,7 @@
     chaser model           choose the AI provider and model (ChaseOS Cloud recommended; any works)
     chaser key             add, check or remove the ChaseOS Cloud key (never shown)
     chaser shortcuts       the keys that stop Chaser or take over
+    chaser mcp             tools from MCP servers (add, list, tools, remove), allowlisted and approval-governed
     chaser open            the HUD
     chaser ask "..."       give Chaser a task and follow it
     chaser help            every command
@@ -1021,7 +1022,7 @@ HELP = (
               ("chaser stop", "stop every task now; the kill switch"),
               ("chaser approve [SESSION]", "say yes, signed with your name"), ("chaser reject [SESSION]", "say no, signed with your name"),
               ("chaser receipt [SESSION]", "check the hash chain; who approved what; what it wrote"))),
-    ("Set up", (("chaser model", "choose the AI provider and model"), ("chaser model reserve", "up to 4 backups if the main key fails"), ("chaser channels", "Telegram, Discord, Slack, email, Signal, Matrix; owner-only"), ("chaser voice", "speak to Chaser, offline"), ("chaser key", "the ChaseOS Cloud key"),
+    ("Set up", (("chaser model", "choose the AI provider and model"), ("chaser model reserve", "up to 4 backups if the main key fails"), ("chaser channels", "Telegram, Discord, Slack, email, Signal, Matrix; owner-only"), ("chaser voice", "speak to Chaser, offline"), ("chaser mcp", "tools from MCP servers, allowlisted; acting tools ask every call"), ("chaser key", "the ChaseOS Cloud key"),
                 ("chaser setup [section]", "every setting from a menu"), ("chaser shortcuts", "the stop and take-over keys"),
                 ("chaser doctor [--online] [--fix]", "pre-flight checks; --security for exposure, keys and caps"),
                 ("chaser limits", "spend caps, loop guard, approval timeout"))),
@@ -1500,7 +1501,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--online", action="store_true", help="Also check the key with ChaseOS Cloud (free: it reads the balance).")
     doctor.add_argument("--fix", action="store_true", help="Create the private data folder if it's missing.")
     doctor.add_argument("--json", action="store_true")
-    doctor.add_argument("--security", action="store_true", help="Check what could be reached: network exposure, token, keys, caps, channels, packs.")
+    doctor.add_argument("--security", action="store_true", help="Check what could be reached: network exposure, token, keys, caps, channels, MCP servers, packs.")
     doctor.set_defaults(func=run_doctor)
     key = sub.add_parser("key", help="The ChaseOS Cloud key: status, add, check, remove.")
     key.add_argument("action", nargs="?", default=None, choices=["status", "add", "check", "remove"])  # None: plain `chaser key`
@@ -1553,6 +1554,9 @@ def build_parser() -> argparse.ArgumentParser:
     chan.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove", "test", "run"])
     chan.add_argument("platform", nargs="?", choices=sorted(channels.PLATFORMS))
     chan.set_defaults(func=run_channels)
+    from chaser_agent import mcp_cli
+
+    mcp_cli.add_parser(sub)
     helper = sub.add_parser("help", help="Every command, or one command's options.")
     helper.add_argument("topic", nargs="?")
     helper.set_defaults(func=lambda a: print_help(a.topic))
