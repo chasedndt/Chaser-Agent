@@ -182,7 +182,7 @@ Read on 12 November 2026 from their CLI references (OpenClaw: docs.openclaw.ai/c
 | Terminal chat | `tui`, `chat` | the CLI, `--tui` | `chaser chat` with streamed steps, inline approvals, slash commands |
 | Model choice | provider config | `model` (Nous Portal recommended, 40+ providers) | `chaser model` (ChaseOS Cloud recommended, 14 choices plus any OpenAI-compatible endpoint), `/route` in chat |
 | Dashboard | `dashboard` | web UI (community) | `chaser open`: the HUD |
-| Messaging channels | Telegram, Discord, WhatsApp and more | 20+: Telegram, Discord, Slack, WhatsApp, Signal and more | Telegram and Discord as governed doors; Slack, email, WhatsApp, Signal, Teams, Matrix planned |
+| Messaging channels | Telegram, Discord, WhatsApp and more | 20+: Telegram, Discord, Slack, WhatsApp, Signal and more | Telegram, Discord, Slack, email, Signal and Matrix as governed doors; WhatsApp and Teams planned |
 | Schedules | cron | `cron` | `chaser schedule`: each run stops at approvals sent to your channel, or uses a signed standing grant, and has its own receipt |
 | Named approvals bound to the exact request | no | no | yes: digest-checked, signed by name in HUD and terminal |
 | Hash-chained receipt for every step | no | no | yes |
