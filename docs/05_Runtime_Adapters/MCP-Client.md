@@ -85,7 +85,8 @@ be registered at all. MCP changes that, so the rule was changed deliberately:
   what it can do.
 - `external_effect` tools now have one narrow route through the loop (`agent/tooling.py`): they can be registered only
   if they need approval, and **the loop never approves one itself**. Bypass mode does not cover them, "always allow
-  this tool" is refused for them (and the refusal is recorded), and plan mode refuses them. Every call waits for a
+  this tool" is refused for them (and the refusal is recorded), a schedule's standing grant doesn't cover them (a
+  scheduled run that calls one waits for a named yes on the schedule's channel), and plan mode refuses them. Every call waits for a
   person's yes on its exact arguments, and an approval nobody answers in time becomes a no.
 
 This keeps the rule in Chaser's instructions true: nothing leaves this computer without a person's yes.

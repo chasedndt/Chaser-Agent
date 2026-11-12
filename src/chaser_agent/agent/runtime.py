@@ -39,7 +39,8 @@ ACTIVE_STATES = frozenset({"queued", "reasoning", "running_tool"})
 RESUMABLE_STATES = frozenset({"finished", "failed", "cancelled", "budget_stopped", "interrupted"})
 # How much a session may act without asking. "ask" is the default; "plan" runs only read-only tools;
 # "bypass" says yes to every approval itself, and each of those is still written to the receipt as automatic.
-# Neither bypass nor "always allow" covers an external_effect tool: each of those calls waits for a person.
+# Neither bypass, "always allow" nor a schedule's standing grant covers an external_effect tool: each of those
+# calls waits for a person.
 PERMISSION_MODES = ("ask", "plan", "bypass")
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 MAX_IMAGES_PER_MESSAGE = 4
@@ -99,6 +100,7 @@ class AgentRuntime:
         # Hard limits the service enforces (agent/guards.py); the service sets them from the person's settings.
         self.limits = Limits()
         self.spend = SpendLedger(data_dir / "agent" / "spend")
+        self.scheduler: Any = None  # agent/schedules.py, set by the service
         self._lock = threading.RLock()
         self._sessions: dict[str, dict[str, Any]] = {}
         self._logs: dict[str, EventLog] = {}
@@ -167,10 +169,17 @@ class AgentRuntime:
         images: list[dict[str, Any]] | None = None,
         permission_mode: str = "ask",
         set_by: str = "local_operator",
+        schedule: dict[str, Any] | None = None,
+        delivery: dict[str, Any] | None = None,
+        standing_grant: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         message = self._clean_message(message)
         if permission_mode not in PERMISSION_MODES:
             raise ValueError(f"permission_mode must be one of {', '.join(PERMISSION_MODES)}")
+        if schedule and permission_mode == "bypass":
+            raise ValueError("A scheduled run never runs in bypass mode")
+        if standing_grant and not schedule:
+            raise ValueError("Only a schedule's run carries a standing grant")
         workflow = self.workflows.get(workflow_id or "") or self.route_workflow(message)
         if workflow_id and workflow.workflow_id != workflow_id:
             raise NotFound(f"workflow {workflow_id}")
@@ -212,6 +221,9 @@ class AgentRuntime:
             "plan": [],
             "final_answer": None,
             "error": None,
+            "schedule": dict(schedule) if schedule else None,
+            "delivery": {"platform": str(delivery.get("platform") or ""), "to": str(delivery.get("to") or "")} if delivery else None,
+            "standing_grant": dict(standing_grant) if standing_grant else None,
         }
         with self._lock:
             self._sessions[session_id] = session
@@ -219,7 +231,13 @@ class AgentRuntime:
             self._logs[session_id].append(
                 "session_created", workflow=workflow.workflow_id, reasoner=reasoner_id, grants=grants, goal=message,
                 permission_mode=permission_mode, set_by=set_by[:120],
+                **({"schedule": session["schedule"], "delivery": session["delivery"]} if schedule else {}),
             )
+            if standing_grant:
+                self._logs[session_id].append(
+                    "standing_grant", schedule=schedule.get("id"), tools=list(standing_grant.get("tools") or []),
+                    set_by=standing_grant.get("set_by"), set_at=standing_grant.get("set_at"), digest=standing_grant.get("digest"),
+                )
             if images:
                 session["transcript"][-1]["images"] = self._store_images(session, images)
             self._save(session)
@@ -289,6 +307,8 @@ class AgentRuntime:
             raise ValueError(f"mode must be one of {', '.join(PERMISSION_MODES)}")
         with self._lock:
             session = self._get(session_id)
+            if mode == "bypass" and session.get("schedule"):
+                raise ValueError("A scheduled run never runs in bypass mode")
             session["permission_mode"] = mode
             self._logs[session_id].append("permission_mode_changed", mode=mode, set_by=set_by[:120])
             self._save(session)
@@ -417,6 +437,9 @@ class AgentRuntime:
                 "error": session["error"],
                 "created_at": session["created_at"],
                 "updated_at": session["updated_at"],
+                "schedule": session.get("schedule"),
+                "delivery": session.get("delivery"),
+                "standing_grant": (session.get("standing_grant") or {}).get("tools"),
                 "events": len(self._logs[session_id]),
             }
 
@@ -424,7 +447,8 @@ class AgentRuntime:
         with self._lock:
             rows = sorted(self._sessions.values(), key=lambda row: row["created_at"], reverse=True)[:limit]
             return [
-                {key: row[key] for key in ("id", "title", "status", "workflow_id", "created_at", "updated_at")} | {"motion": self._motion(row)}
+                {key: row[key] for key in ("id", "title", "status", "workflow_id", "created_at", "updated_at")}
+                | {"motion": self._motion(row), "schedule": row.get("schedule"), "delivery": row.get("delivery")}
                 for row in rows
             ]
 
@@ -723,11 +747,13 @@ class AgentRuntime:
                 continue
             with self._lock:
                 session["tool_counts"][tool.tool_id] = session["tool_counts"].get(tool.tool_id, 0) + 1
-            auto = mode == "bypass" or tool.tool_id in session.get("always_allow", [])
+            granted = self._standing_grant(session, tool.tool_id)
+            auto = mode == "bypass" or tool.tool_id in session.get("always_allow", []) or granted
+            # An external_effect call always waits for a person: bypass, "always allow" and standing grants don't cover it.
             if tool.requires_approval and auto and tool.side_effect_class != "external_effect":
                 digest = args_digest(tool.tool_id, action.args)
                 approval_id = f"ap-{secrets.token_hex(6)}"
-                policy = "bypass mode" if mode == "bypass" else "always allowed this session"
+                policy = granted or ("bypass mode" if mode == "bypass" else "always allowed this session")
                 self._logs[session_id].append("approval_requested", approval_id=approval_id, tool=tool.tool_id, args=action.args, digest=digest, call_id=call_id)
                 self._logs[session_id].append("approval_decided", approval_id=approval_id, digest=digest, decision="approve",
                                               decided_by=f"automatic ({policy})", automatic=True)
@@ -749,6 +775,18 @@ class AgentRuntime:
                 return True
             self._execute(session, tool, action.args, call_id)
         return False
+
+    @staticmethod
+    def _standing_grant(session: dict[str, Any], tool_id: str) -> str | None:
+        """The receipt's wording when a schedule's standing grant covers this tool, else None.
+
+        It covers only the scheduled turn in ask mode: once the person replies and carries the session on, they're
+        there to answer, so approvals ask again.
+        """
+        grant = session.get("standing_grant") or {}
+        if not grant or session.get("turn") != 1 or session.get("permission_mode") != "ask" or tool_id not in (grant.get("tools") or []):
+            return None
+        return f"standing grant, set by {grant.get('set_by')} on {grant.get('set_at')}"
 
     def _execute(self, session: dict[str, Any], tool: AgentTool, args: dict[str, Any], call_id: str) -> None:
         session_id = session["id"]

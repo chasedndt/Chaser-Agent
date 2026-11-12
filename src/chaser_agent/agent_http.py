@@ -28,6 +28,7 @@ CONSOLE_FILES = {
 # Inline styles and blob frames exist only for showing a saved brief in a sandboxed frame.
 CONSOLE_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self'; connect-src 'self'; frame-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 MOTION_FILE = re.compile(r"^/assets/motion/([a-z-]{3,24})\.(png|mp4)$")
+SCHEDULE_RUN = "/v1/agent/schedules/run"
 SESSION_ROUTE = re.compile(r"^/v1/agent/sessions/(as-[0-9]{14}-[0-9a-f]{10})(?:/([a-z]+))?(?:/(.+))?$")
 ARTIFACT_TYPES = {
     ".html": "text/html; charset=utf-8", ".json": "application/json; charset=utf-8",
@@ -78,6 +79,9 @@ def handle_get(handler: Any) -> None:
     if parts.path == "/v1/agent/sessions":
         handler._reply(200, {"sessions": runtime.list_sessions()})
         return
+    if parts.path == "/v1/agent/schedules":
+        handler._reply(200, _schedules(runtime))
+        return
     if parts.path == "/v1/agent/reasoner/next":
         bridge = runtime.reasoners.get("bridge")
         request = bridge.next_request() if isinstance(bridge, BridgeReasoner) else None
@@ -113,9 +117,22 @@ def handle_get(handler: Any) -> None:
         handler._error(400, "invalid_input", "The request is invalid")
 
 
+def _schedules(runtime: AgentRuntime) -> dict[str, Any]:
+    """What's scheduled, when each runs next, and the latest runs: for the HUD and scripts."""
+    from chaser_agent.agent.schedules import ScheduleStore
+
+    store = runtime.scheduler.store if runtime.scheduler is not None else ScheduleStore(runtime.data_dir)
+    rows = []
+    for schedule in store.list():
+        upcoming = store.next_run(schedule)
+        rows.append({**{k: schedule.get(k) for k in ("id", "name", "when", "cron", "channel", "permission_mode", "enabled", "created_by")},
+                     "standing_grant": (schedule.get("standing_grant") or {}).get("tools"), "next_run_epoch": upcoming})
+    return {"running": runtime.scheduler is not None, "schedules": rows, "history": store.history(limit=30)}
+
+
 def is_agent_post(path: str) -> bool:
     route = urlsplit(path).path
-    return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply"} or route in setup_http.POSTS or bool(SESSION_ROUTE.fullmatch(route))
+    return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply", SCHEDULE_RUN} or route in setup_http.POSTS or bool(SESSION_ROUTE.fullmatch(route))
 
 
 def _text(request: dict[str, Any], name: str, *, required: bool = True) -> str | None:
@@ -169,6 +186,17 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
                 set_by=(_text(request, "set_by", required=False) or "local_operator")[:120],
             )
             handler._reply(201, snapshot)
+            return
+        if route == SCHEDULE_RUN:
+            if runtime.scheduler is None:
+                handler._error(503, "schedules_off", "Schedules aren't running in this service")
+                return
+            try:
+                row = runtime.scheduler.run_now(_text(request, "id") or "")
+            except KeyError:
+                handler._error(404, "not_found", "No schedule with that id")
+                return
+            handler._reply(202, row)
             return
         if route == "/v1/agent/reasoner/reply":
             bridge = runtime.reasoners.get("bridge")
