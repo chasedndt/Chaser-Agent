@@ -7,8 +7,8 @@
 
 The supervisor restarts the service after a crash, waiting longer each time (2 s up to a minute), and
 starts over once the service has stayed up for two minutes. A stop request is a file in the data
-folder, so stopping is clean and never races a restart. Nothing here runs a scheduled job or a task:
-the service only answers requests from the HUD, the terminal and the packs it was started with.
+folder, so stopping is clean and never races a restart. The supervisor itself runs no jobs: the service
+answers the HUD, the terminal and its packs, and starts the schedules the person set with `chaser schedule`.
 """
 
 from __future__ import annotations

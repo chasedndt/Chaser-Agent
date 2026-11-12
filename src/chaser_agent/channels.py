@@ -542,6 +542,7 @@ class Bridge:
         if message.user not in self.allow:
             self.log(f"{self.adapter.label}: ignored a message from {message.user}, who isn't on the allowlist")
             return
+        self.state.setdefault("users", {})[message.user] = message.chat  # where a scheduled run reaches this person
         chat = self.chats().setdefault(message.chat, {"session": None, "seen": 0, "asked": None})
         if message.button:
             self._button(message, chat)
@@ -627,8 +628,64 @@ class Bridge:
         self.adapter.send(where, "Nothing is waiting for you." if not rows else
                           "Waiting for you:\n" + "\n".join(f"• {str(r.get('title') or '').splitlines()[0][:80]}" for r in rows[:10]))
 
+    def chat_for(self, user: str) -> str:
+        """Where to reach an allowed account unprompted: the chat they last wrote from, or their direct message."""
+        known = (self.state.get("users") or {}).get(user)
+        if known:
+            return str(known)
+        direct = getattr(self.adapter, "_dm", None)
+        if direct is not None:
+            return direct(user)
+        return user if self.adapter.platform in {"telegram", "email", "signal"} else ""
+
+    def _busy(self, chat: dict[str, Any]) -> bool:
+        if not chat.get("session"):
+            return False
+        status, snap = self.call("GET", f"/v1/agent/sessions/{chat['session']}", None)
+        return status == 200 and snap.get("status") not in DONE
+
+    def deliver(self) -> None:
+        """Scheduled runs meant for this channel: each becomes its chat's conversation once that chat isn't busy.
+
+        Then the run's steps, approvals and answer arrive like any other session's, an approval still needs a yes
+        that is checked against the waiting request and signed by name, and a reply carries the run on. Runs go only
+        to allowlisted accounts. A run waiting behind a busy chat keeps working; an approval it needs meanwhile
+        waits, and the approval timeout still turns an unanswered one into a no.
+        """
+        status, value = self.call("GET", "/v1/agent/sessions", None)
+        if status != 200:
+            return
+        rows = [r for r in reversed((value or {}).get("sessions") or []) if (r.get("delivery") or {}).get("platform") == self.adapter.platform]
+        if "delivered" not in self.state:  # a new channel: don't replay old briefings, only runs still going
+            self.state["delivered"] = [r["id"] for r in rows if r.get("status") in DONE]
+        done, queue = self.state["delivered"], self.state.setdefault("queue", [])
+        for row in rows:
+            if row["id"] in done:
+                continue
+            done.append(row["id"])
+            to = str(row["delivery"].get("to") or (self.allow[0] if self.allow else ""))
+            if to not in self.allow:
+                self.log(f"{self.adapter.label}: a scheduled run ({row['id']}) was for {to or 'nobody'}, who isn't on the allowlist; not delivered")
+                continue
+            where = self.chat_for(to)
+            if not where:
+                self.log(f"{self.adapter.label}: no conversation with {to} yet, so scheduled run {row['id']} wasn't delivered. Message Chaser there once.")
+                continue
+            queue.append({"session": row["id"], "chat": where, "name": str((row.get("schedule") or {}).get("name") or row.get("title") or "")[:80]})
+        del done[:-200]
+        later = []
+        for item in queue:
+            chat = self.chats().setdefault(item["chat"], {"session": None, "seen": 0, "asked": None})
+            if self._busy(chat):
+                later.append(item)
+                continue
+            chat.update(session=item["session"], seen=0, asked=None)
+            self.adapter.send(item["chat"], f"Scheduled: {item['name']}. Reply to carry on with it, or /new to start fresh.")
+        self.state["queue"] = later
+
     def follow(self) -> None:
         """Forward what each chat's session did since last time: steps briefly, questions, approvals, the answer."""
+        self.deliver()
         for where, chat in self.chats().items():
             if not chat.get("session"):
                 continue

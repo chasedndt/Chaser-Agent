@@ -103,6 +103,14 @@ def _start_approval_sweeper(runtime: AgentRuntime, every: float = 30.0) -> None:
     threading.Thread(target=sweep, daemon=True, name="chaser-approval-timeout").start()
 
 
+def _start_scheduler(runtime: AgentRuntime, every: float = 20.0) -> None:
+    """Beside the sweeper: start each schedule's runs when they're due (agent/schedules.py)."""
+    from chaser_agent.agent.schedules import Scheduler
+
+    runtime.scheduler = Scheduler(runtime)
+    runtime.scheduler.start(every)
+
+
 def build_runtime(data_dir: Path, *, packs: tuple[Path, ...] = (), claude_model: str = "sonnet") -> AgentRuntime:
     toolbox = Toolbox()
     register_builtin_tools(toolbox, memory_database=data_dir / "agent" / "memory.db")
@@ -115,4 +123,5 @@ def build_runtime(data_dir: Path, *, packs: tuple[Path, ...] = (), claude_model:
     _start_approval_sweeper(runtime)
     runtime.add_workflow(GENERAL)
     runtime.loaded_packs = [load_pack(path, runtime) for path in packs]
+    _start_scheduler(runtime)  # after the packs, so a run can use their tools and workflows
     return runtime

@@ -30,6 +30,7 @@
 | `chaser approve [SESSION]`, `chaser reject [SESSION]` | Shows the exact request and its digest, then signs the decision "Name (terminal)". With one approval waiting, no id is needed. `chaser decide` still works. |
 | `chaser receipt [SESSION]` | Reads the session's event log from disk and re-derives every hash, so it doesn't trust the running service: an edited line shows as "Chain broken at event N". Lists each approval with its signer and whether its digest matches the request, the tools run, and a SHA-256 of every file the session wrote. `--json` for scripts. `/receipt` in chat does the same. |
 | `chaser channels` | Telegram and Discord (below): `add`, `test`, `remove`, `run` in the foreground. |
+| `chaser schedule` | Recurring tasks, such as a morning briefing or inbox triage (below): `add WHEN MESSAGE`, `list`, `history`, `run-now ID`, `remove ID`. |
 | `chaser stop` | The kill switch: cancels every session that is working or waiting. The service keeps running; nothing is deleted. `/stopall` does the same from a channel. |
 | `chaser voice` | `status`, or `set FOLDER` to point at a pinned offline speech model; then `/voice` in chat. |
 | `chaser status` | Running or not, every route's state, sessions, what's waiting, start at sign-in. Same as `chaser gateway status`. |
@@ -105,6 +106,7 @@ The service enforces these whatever the model says; they aren't instructions a l
 | `credits_per_day`, `credits_per_session` | off | What the route reports it charged (ChaseOS Cloud reports credits). At the cap the turn stops, because billing alerts arrive about a day after the money is gone. |
 | `repeat_limit` | 3 | The same tool with the same arguments more often than this in one turn is refused; refused twice, the turn stops ("Stopped a loop"). |
 | `approval_timeout_minutes` | 60 | An approval nobody answers becomes a "no", signed "automatic (no answer in 60 min)" in the receipt. |
+| `scheduled_runs_per_day` | 24 | Runs that schedules may start in a day, all schedules together. Past it, a due run is skipped and the reason goes in `chaser schedule history`. |
 
 Each stop is in the receipt (`spend_cap_reached`, `tool_denied` with `loop_guard`, the automatic decision), and today's totals are in `agent/spend/<date>.json`.
 
@@ -164,7 +166,7 @@ you › Check what's waiting on me today
 - **Stopping is a request, not a race:** `chaser gateway stop` leaves a stop file the supervisor reads, so it stops the service and exits rather than restarting it.
 - **Start at sign-in** (`chaser gateway install`) adds a per-user entry under Windows' `Run` key that starts the supervisor with `pythonw`, so no console window opens. No admin rights, no Windows service, no scheduled task. `uninstall` removes the entry.
 - **Out of the terminal's process group:** the background supervisor is started detached and outside the launching terminal's job, so closing the terminal doesn't end Chaser.
-- **Nothing scheduled:** the supervisor keeps the service answering. It runs no jobs of its own; Chaser still works only on what the HUD, the terminal or a pack asks.
+- **Only the schedules you set:** the supervisor keeps the service answering and runs no jobs of its own. The service starts the schedules made with `chaser schedule` (below) and nothing else.
 
 ## Against OpenClaw and Hermes
 
@@ -181,12 +183,12 @@ Read on 12 November 2026 from their CLI references (OpenClaw: docs.openclaw.ai/c
 | Model choice | provider config | `model` (Nous Portal recommended, 40+ providers) | `chaser model` (ChaseOS Cloud recommended, 14 choices plus any OpenAI-compatible endpoint), `/route` in chat |
 | Dashboard | `dashboard` | web UI (community) | `chaser open`: the HUD |
 | Messaging channels | Telegram, Discord, WhatsApp and more | 20+: Telegram, Discord, Slack, WhatsApp, Signal and more | Telegram and Discord as governed doors; Slack, email, WhatsApp, Signal, Teams, Matrix planned |
-| Schedules | cron | `cron` | none (see below) |
+| Schedules | cron | `cron` | `chaser schedule`: each run stops at approvals sent to your channel, or uses a signed standing grant, and has its own receipt |
 | Named approvals bound to the exact request | no | no | yes: digest-checked, signed by name in HUD and terminal |
 | Hash-chained receipt for every step | no | no | yes |
 | Outcome ledger and route scorecard | no | no | yes, in ChaseOS |
 
-Chaser now matches both on setup, model choice, health, the background service, logs and terminal chat. Messaging channels start with Telegram and Discord, as governed doors (below); schedules come only through ChaseOS's existing ingestion owner rather than a second scheduler.
+Chaser now matches both on setup, model choice, health, the background service, logs and terminal chat. Messaging channels start with Telegram and Discord, as governed doors (below); schedules are governed the same way (below). ChaseOS's knowledge ingestion keeps its own owner and schedule; Chaser's schedules don't run it.
 
 ## Messaging channels
 
@@ -216,7 +218,38 @@ Hermes reaches people on Telegram, Discord, Slack, WhatsApp, Signal, SMS, email,
 2. WhatsApp (needs a hosted relay for its webhook) and Microsoft Teams (needs an Azure bot registration).
 3. Others on request: Mattermost, Google Chat, SMS, LINE, ntfy for notifications only.
 
-**Shape.** Each new platform is one adapter class with `poll`, `send` and `acknowledge`; the door (allowlist, approvals bound to the digest, signing) is shared and already tested. Schedules still go only through ChaseOS's existing ingestion owner.
+**Shape.** Each new platform is one adapter class with `poll`, `send` and `acknowledge`; the door (allowlist, approvals bound to the digest, signing) is shared and already tested. Scheduled runs come through the same door (see Schedules).
+
+## Schedules
+
+Recurring tasks: a morning briefing, inbox triage, a weekly review. Morning briefings and inbox triage are the most common uses of personal agents, and Hermes, OpenClaw, ChatGPT and Manus all have schedules.
+
+```
+chaser schedule add "weekdays 07:30" "Brief me on today: calendar, top mail, anything waiting on me" \
+    --name "Morning briefing" --channel telegram
+chaser schedule add "every 2 hours" "Triage my inbox and draft replies" --channel slack --grant mail_create_draft
+chaser schedule list
+chaser schedule history
+chaser schedule run-now sch-3f9a
+chaser schedule remove sch-3f9a
+```
+
+- **When:** `daily 07:30`, `weekdays 8am`, `weekends 10:00`, `mon,thu 18:00`, `every 30 minutes`, `every 2 hours`, `@daily`, or five-field cron (`30 7 * * 1-5`). This computer's local time. Anything more often than every five minutes is refused.
+- **Each run is an ordinary session** started through the runtime, with its own hash-chained receipt. Its first event names the schedule and who set it, so `chaser receipt` shows where it came from.
+- **Mode `ask` (default) or `plan`, never `bypass`.** Nobody is watching when a run starts, so bypass can't be chosen for a schedule, and a scheduled session can't be switched to it later.
+- **The hard limits apply to every run:** the spend caps and the loop guard stop it like any other session, and an approval nobody answers becomes a no after `approval_timeout_minutes`. Before a run starts, the scheduler checks the caps and `scheduled_runs_per_day`; a run that would break one is skipped, with the reason in the history. A run never starts while the same schedule's previous run is still working or waiting for you.
+- **Delivery:** with `--channel`, the run becomes that chat's conversation with the allowed account (the first one, or `--to`). It arrives as "Scheduled: Morning briefing", then its steps, approvals and answer, like any other message there. An approval is checked against the waiting request and signed "Name (Telegram)" as usual, and replying carries the run on. If the chat is busy with another task, the run keeps working and is delivered when that task finishes. Runs go only to allowlisted accounts. Without a channel, runs show in the HUD and `chaser sessions`.
+- **Standing grant:** `--grant TOOL` (repeatable) approves a tool once, when the schedule is made, so the 07:30 briefing doesn't wait for you at 07:30. Chaser shows each tool and what it does, and asks you to sign it with your name. Each use is still written to the run's receipt as **"automatic (standing grant, set by Sam on 2026-11-12)"**. A grant:
+  - covers only the tools named; anything else still asks;
+  - works only in ask mode;
+  - covers only the scheduled turn, not a conversation you carry on afterwards;
+  - is bound by a digest to the schedule, its tools, its message, the signer and the date. If `schedules.json` is edited by hand, the grant no longer matches, approvals ask again, and the history says so.
+- **A missed run** (the computer was off or asleep) starts once when Chaser comes back, if it was due within the last two hours. Older ones are noted as missed in the history, never queued up.
+- **History:** `chaser schedule history [ID]` lists every run, skip and miss, newest first, with each run's session and how it ended. The HUD and scripts can read the same from `GET /v1/agent/schedules`.
+- **Changing a schedule** needs no restart: the service reads the schedules every 20 seconds.
+- **Separate from ChaseOS:** these are Chaser's own schedules. ChaseOS's weekly knowledge ingestion has its own owner and schedule, and Chaser doesn't run or duplicate it.
+
+**Moat check.** A cron runner is an afternoon's work for an agent, and every competitor has one, so the scheduler itself is no moat. What stays hard to copy is a run that nobody watches but that still stops at a named, digest-bound yes in the person's own app. A pre-approved tool is signed once, by name and date, bound to that schedule and message, and every use is written into a hash-chained receipt. A reported $1,800 in two days from scheduled agent runs is what the run cap and the spend caps are for.
 
 ## Tuning toward the moat
 
@@ -226,7 +259,7 @@ The setup and terminal are table stakes; both harnesses have them and an agent c
 2. **`/receipt` in chat and "Verify" in the HUD:** run `verify_chain` on the session and show the chain head, each approval with its signer and digest, and the output hashes. That makes the receipt something a customer can be shown, not just a file.
 3. **The route scorecard in `chaser` and `/route`:** show each route's acceptance and cost per accepted answer beside the route names, and default `/route` to the scorecard's pick once a workflow has 20 verdicts.
 4. **Time to answer on the home menu:** "2 waiting for you, oldest 14 minutes" from `approval_requested` → now. It's the HUD's own kill-test number, shown where the person already looks.
-5. **Channels and schedules only as governed doors:** if they come, a message or a schedule starts a session that still stops at every approval, with the request and its digest sent to the person and the decision signed. Without that they'd make Chaser one more generic harness.
+5. **Channels and schedules only as governed doors (built):** a message or a schedule starts a session that still stops at every approval, with the request and its digest sent to the person and the decision signed. A schedule's standing grant is the one exception, and it is signed by name, bound to the schedule, and written into every receipt. Without that they'd make Chaser one more generic harness.
 
 ## The HUD
 
@@ -246,6 +279,7 @@ The setup and terminal are table stakes; both harnesses have them and an agent c
 | Settings (folder, port, packs, name, shortcuts, when onboarding finished) | `%LOCALAPPDATA%\ChaserAgent\settings.json`, or `CHASER_AGENT_HOME`. No secrets. |
 | ChaseOS Cloud key | `%LOCALAPPDATA%\ChaserAgent\chaseos-cloud-key.dpapi`: Windows DPAPI for the current user, the same file `Save-ChaseOSCloudKey.ps1` writes, so the PowerShell scripts keep working. |
 | Work, receipts, token | The private data folder, `%LOCALAPPDATA%\ChaserAgent\data` by default, readable only by you, SYSTEM and Administrators. |
+| Schedules | In the data folder, `agent\schedules\`: `schedules.json` (what you set), `state.json` (up to when each was handled), `history.jsonl` (every run, skip and miss). |
 
 A key in `CHASEOS_CLOUD_KEY` still comes first, so a vault that injects it (ChaseOS Studio's Secrets) keeps working. The service takes it out of its environment at start, as before.
 
@@ -257,5 +291,6 @@ A key in `CHASEOS_CLOUD_KEY` still comes first, so a vault that injects it (Chas
 
 ## Checks
 
+- `tests/test_schedules.py`: times and cron, the store (no bypass, nothing tighter than five minutes, grants need a name and are bound to their message), due and missed runs, the run cap, spend caps and no overlap, standing grants in the receipt (and not past the scheduled turn, and not when tampered with), no bypass on a scheduled session, delivery to an allowed account only and after a busy chat, a signed approval from the channel, run-now over the loopback API, and the CLI.
 - `tests/test_chaser_setup.py`: settings, the encrypted key round trip, the balance check against a local stand-in, shortcut rules, the checks, the HUD routes (token required, key never echoed, refused key not saved), and onboarding without a terminal.
 - `scripts/check_hud.py`: the welcome card and all four steps in a hidden Edge window, with their own settings folder and a fake key.

@@ -12,6 +12,7 @@
     chaser shortcuts       the keys that stop Chaser or take over
     chaser open            the HUD
     chaser ask "..."       give Chaser a task and follow it
+    chaser schedule        recurring tasks at set times, delivered to a channel (add, list, history, run-now, remove)
     chaser help            every command
 
 Everything else `chaser-agent` does still works, and `chaser ask`, `open`, `decide` and `agent-status`
@@ -1020,7 +1021,9 @@ HELP = (
     ("Work", (("chaser waiting", "what needs your answer or your yes"), ("chaser sessions", "recent work and where each stands"),
               ("chaser stop", "stop every task now; the kill switch"),
               ("chaser approve [SESSION]", "say yes, signed with your name"), ("chaser reject [SESSION]", "say no, signed with your name"),
-              ("chaser receipt [SESSION]", "check the hash chain; who approved what; what it wrote"))),
+              ("chaser receipt [SESSION]", "check the hash chain; who approved what; what it wrote"),
+              ("chaser schedule add WHEN MESSAGE", "a recurring task, such as a morning briefing; --channel, --grant TOOL"),
+              ("chaser schedule [list|history|run-now|remove]", "what's scheduled, past runs, start one now"))),
     ("Set up", (("chaser model", "choose the AI provider and model"), ("chaser model reserve", "up to 4 backups if the main key fails"), ("chaser channels", "Telegram, Discord, Slack, email, Signal, Matrix; owner-only"), ("chaser voice", "speak to Chaser, offline"), ("chaser key", "the ChaseOS Cloud key"),
                 ("chaser setup [section]", "every setting from a menu"), ("chaser shortcuts", "the stop and take-over keys"),
                 ("chaser doctor [--online] [--fix]", "pre-flight checks; --security for exposure, keys and caps"),
@@ -1188,7 +1191,8 @@ def run_limits(args: argparse.Namespace) -> int:
         limits = Limits()
         print(f"{MARK['ok']} Back to the defaults. Restart Chaser to apply them.")
     words = {"model_calls_per_day": "model calls a day, any provider", "credits_per_day": "credits a day", "credits_per_session": "credits per session",
-             "repeat_limit": "identical tool calls in one turn before refusing", "approval_timeout_minutes": "minutes before an unanswered approval becomes a no"}
+             "repeat_limit": "identical tool calls in one turn before refusing", "approval_timeout_minutes": "minutes before an unanswered approval becomes a no",
+             "scheduled_runs_per_day": "runs schedules may start a day, all together"}
     heading("Limits (enforced by the service; 0 = off)")
     for name, value in limits.as_dict().items():
         print(f"  {name:<26} {paint(str(value), 'head' if value else 'warn'):<6}  {paint(words[name], 'dim')}")
@@ -1208,6 +1212,161 @@ def run_receipt(args: argparse.Namespace) -> int:
         for line in chaser_work.receipt_lines(value, paint):
             print(line)
     return 0 if value["chain"].get("verified") else 4
+
+
+# --- Schedules ------------------------------------------------------------------------
+
+def _when(epoch: float | None) -> str:
+    if not epoch:
+        return "off"
+    import datetime as _dt
+
+    moment = _dt.datetime.fromtimestamp(epoch)
+    today = _dt.date.today()
+    day = "today" if moment.date() == today else "tomorrow" if moment.date() == today + _dt.timedelta(days=1) else moment.strftime("%a %d %b")
+    return f"{day} {moment:%H:%M}"
+
+
+def _schedule_channel(settings: dict[str, Any], platform: str | None, to: str | None) -> dict[str, str] | None:
+    """The channel a schedule delivers to, checked against the channels set up here. Raises ValueError."""
+    if not platform:
+        if to:
+            raise ValueError("--to needs --channel")
+        return None
+    value = channels.configured(settings).get(platform)
+    if not value:
+        raise ValueError(f"{channels.PLATFORMS[platform]['label']} isn't set up. Run: chaser channels add {platform}")
+    allow = [str(x) for x in value.get("allow") or []]
+    who = to or allow[0]
+    if who not in allow:
+        raise ValueError(f"{who} isn't on the {channels.PLATFORMS[platform]['label']} allowlist, so Chaser won't send there. Allowed: {', '.join(allow)}")
+    return {"platform": platform, "to": who}
+
+
+def _grant_tools(settings: dict[str, Any], tools: list[str]) -> list[dict[str, Any]]:
+    """Each tool to grant with what it does, from the running service. Unknown tools are refused."""
+    if not _running(settings):
+        print(paint("  Chaser isn't running, so the tools can't be checked now. The grant covers only these names.", "warn"))
+        return [{"id": t, "description": "", "requires_approval": True} for t in tools]
+    _, value = _service_call(settings, "GET", "/v1/agent/status")
+    known = {t.get("id"): t for t in (value or {}).get("tools") or []}
+    unknown = [t for t in tools if t not in known]
+    if unknown:
+        raise ValueError(f"No tool called {', '.join(unknown)}. Tools here: {', '.join(sorted(known))}")
+    needless = [t for t in tools if not known[t].get("requires_approval")]
+    if needless:
+        raise ValueError(f"{', '.join(needless)} never asks for approval, so it needs no grant.")
+    return [known[t] for t in tools]
+
+
+def run_schedule(args: argparse.Namespace) -> int:
+    """`chaser schedule`: recurring tasks that start at set times and deliver to a channel."""
+    from chaser_agent.agent import schedules
+
+    settings = chaser_home.load()
+    store = schedules.ScheduleStore(Path(settings["data_dir"]))
+    action = args.action or "list"
+    if action == "add":
+        try:
+            cron = schedules.to_cron(args.when)
+            channel = _schedule_channel(settings, args.channel, args.to)
+            tools = sorted(set(args.grant or []))
+            if tools and args.mode != "ask":
+                raise ValueError("Plan mode runs only read-only tools, so a standing grant would do nothing. Use --mode ask with --grant.")
+            reviewer = (settings.get("reviewer") or "").strip()
+            if tools:
+                if not reviewer:
+                    raise ValueError("A standing grant is signed with your name. Set it first: chaser setup name")
+                described = _grant_tools(settings, tools)
+                print(paint("  Standing grant: every run of this schedule may use these tools without asking you each time.", "head"))
+                for tool in described:
+                    print(f"    {paint(tool['id'], 'teal')}  {paint(str(tool.get('description') or ''), 'dim')}")
+                print(paint(f"  Each use is still written to the run's receipt as automatic (standing grant, set by {reviewer} on {time.strftime('%Y-%m-%d')}).", "dim"))
+                print(paint("  It covers only the scheduled turn and only this message; change either and it no longer applies.", "dim"))
+                if not args.yes and not (interactive_terminal() and confirm(f"Approve these tools for every run, signed {reviewer}?", default=False)):
+                    print("No schedule was made.")
+                    return 0
+            row = store.add(when=args.when, message=args.message, name=args.name or "", channel=channel, mode=args.mode, grant_tools=tools,
+                            set_by=reviewer)
+        except ValueError as exc:
+            print(f"{MARK['fail']} {exc}")
+            return 2
+        where = f"to {channels.PLATFORMS[channel['platform']]['label']} ({channel['to']})" if channel else "to the HUD and chaser sessions"
+        print(f"{paint(MARK['ok'], 'ok')} {row['name']} ({row['id']}): {args.when} [{cron}], {args.mode} mode, delivered {where}.")
+        print(f"  Next run: {_when(store.next_run(row))}." + ("" if _running(settings) else paint("  It runs while Chaser is running: chaser gateway", "dim")))
+        return 0
+    if action == "list":
+        rows = store.list()
+        heading("Schedules")
+        if not rows:
+            print(paint('  None yet. For example: chaser schedule add "weekdays 07:30" "Brief me on today: calendar, top mail, anything waiting" --channel telegram', "dim"))
+            return 0
+        for row in rows:
+            channel = row.get("channel") or {}
+            grant = row.get("standing_grant") or {}
+            target = f"{channels.PLATFORMS.get(channel.get('platform'), {}).get('label', '?')} {channel.get('to', '')}" if channel else "no channel"
+            print(f"  {paint(row['id'], 'teal')}  {paint(row['name'], 'head')}")
+            print(f"    {row['when']} [{row['cron']}]   next {_when(store.next_run(row))}   {row.get('permission_mode')} mode   {target}")
+            if grant:
+                state = "" if schedules.grant_valid(row) else paint("  (doesn't match what was signed; approvals will ask)", "warn")
+                print(paint(f"    standing grant: {', '.join(grant.get('tools') or [])}, set by {grant.get('set_by')} on {grant.get('set_at')}", "dim") + state)
+        print(paint("\n  Each run is a session with its own receipt. Hard limits apply, and scheduled_runs_per_day caps them all (chaser limits).", "dim"))
+        return 0
+    if action == "remove":
+        try:
+            row = store.remove(args.id)
+        except KeyError:
+            print(f"No schedule {args.id}. See: chaser schedule list")
+            return 3
+        print(f"{MARK['ok']} Removed {row['name']} ({row['id']}). Its history and its runs' receipts are kept.")
+        return 0
+    if action == "run-now":
+        try:
+            row = store.get(args.id)
+        except KeyError:
+            print(f"No schedule {args.id}. See: chaser schedule list")
+            return 3
+        if not _need_running(settings):
+            return 1
+        status, value = _service_call(settings, "POST", "/v1/agent/schedules/run", {"id": row["id"]})
+        if status != 202:
+            print(f"{MARK['fail']} {((value or {}).get('error') or {}).get('message') or 'Chaser did not start it.'}")
+            return 2
+        if value.get("status") != "started":
+            print(f"{MARK['warn']} Not started: {value.get('reason')}")
+            return 4
+        print(f"{paint(MARK['ok'], 'ok')} Started {row['name']} now: {value['session']}. Follow it: chaser chat --session {value['session']}")
+        return 0
+    if action == "history":
+        schedule_id = None
+        if args.id:
+            try:
+                schedule_id = store.get(args.id)["id"]
+            except KeyError:
+                schedule_id = args.id  # a removed schedule's runs are still in the history
+        rows = store.history(schedule_id, limit=args.limit)
+        heading("Schedule runs, newest first")
+        if not rows:
+            print(paint("  No runs yet.", "dim"))
+            return 0
+        tones = {"started": "ok", "skipped": "warn", "missed": "warn", "failed": "fail"}
+        for row in rows:
+            outcome = ""
+            if row.get("session"):
+                path = Path(settings["data_dir"]) / "agent" / "sessions" / row["session"] / "session.json"
+                try:
+                    snap = json.loads(path.read_text(encoding="utf-8"))
+                    text = str(snap.get("final_answer") or snap.get("error") or "").strip().splitlines()
+                    outcome = f"{snap.get('status')}" + (f": {text[0][:70]}" if text else "")
+                except (OSError, ValueError):
+                    outcome = "session not found"
+            when = str(row.get("at", ""))[:16].replace("T", " ")
+            status = str(row.get("status"))
+            print(f"  {when} UTC  {paint(status, tones.get(status, 'dim'))}  {row.get('name')} {paint('(' + str(row.get('trigger')) + ')', 'dim')}")
+            detail = f"{row['session']}  {outcome}" if row.get("session") else str(row.get("reason") or "")
+            print(paint(f"    {detail}", "dim"))
+        return 0
+    return 2
 
 
 # --- Messaging channels ------------------------------------------------------------
@@ -1541,6 +1700,25 @@ def build_parser() -> argparse.ArgumentParser:
     caps.set_defaults(func=run_limits)
     halt = sub.add_parser("stop", help="Stop every task now (the kill switch). Chaser itself keeps running.")
     halt.set_defaults(func=run_stop_all)
+    plan = sub.add_parser("schedule", help="Recurring tasks, such as a morning briefing, delivered to a channel.")
+    plan_sub = plan.add_subparsers(dest="action")
+    plan_add = plan_sub.add_parser("add", help="Run a message at set times.")
+    plan_add.add_argument("when", help='"daily 07:30", "weekdays 8am", "mon,thu 18:00", "every 30 minutes", or cron like "30 7 * * 1-5". Local time.')
+    plan_add.add_argument("message", help="What Chaser is asked each time.")
+    plan_add.add_argument("--name", help="A short name, shown in the channel and the history.")
+    plan_add.add_argument("--channel", choices=sorted(channels.PLATFORMS), help="Deliver each run, and its approvals, to this channel.")
+    plan_add.add_argument("--to", help="Which allowed account on that channel; the first one when left out.")
+    plan_add.add_argument("--mode", choices=["ask", "plan"], default="ask", help="ask (default) or plan. Bypass is never allowed for a schedule.")
+    plan_add.add_argument("--grant", action="append", metavar="TOOL", help="A standing grant: approve this tool once for every run. Repeatable.")
+    plan_add.add_argument("--yes", action="store_true", help="Approve the standing grant without asking (it's still signed with your name).")
+    plan_sub.add_parser("list", help="What's scheduled and when it runs next.")
+    for verb, words in (("remove", "Delete a schedule; its history stays."), ("run-now", "Start a run now, under the same limits.")):
+        plan_one = plan_sub.add_parser(verb, help=words)
+        plan_one.add_argument("id", help="The schedule's id, or its start.")
+    plan_history = plan_sub.add_parser("history", help="Every run, skip and miss, newest first.")
+    plan_history.add_argument("id", nargs="?", help="Only this schedule.")
+    plan_history.add_argument("--limit", type=int, default=20)
+    plan.set_defaults(func=run_schedule)
     proof = sub.add_parser("receipt", help="Check a session's hash chain from disk and show who approved what.")
     proof.add_argument("session", nargs="?", help="A session id or its start; the newest when left out.")
     proof.add_argument("--json", action="store_true")
