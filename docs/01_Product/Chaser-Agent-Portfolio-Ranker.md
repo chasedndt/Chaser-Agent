@@ -70,7 +70,7 @@ The weights favour a first recurring income soon. File weights and `--weight` ov
 
 **Total** = Σ weight × score ÷ 5 × 100, from 0 to 100. Ties sort by id.
 
-**Compute share** = total² ÷ Σ total² over the lines scoring at least 35. Squaring gives the leaders clearly more. Lines under 35 get no share and are flagged to pause.
+**Compute share** = total² ÷ Σ total² over the lines scoring at least 35. Squaring gives the leaders clearly more. Lines under 35 get no share and are flagged to pause. Lines that fail the moat test also get no share, whatever their total: a quick sale can rank them high, but building more of something an agent can copy in minutes is not where compute should go. They keep their place in the ranking, so selling what already exists stays visible.
 
 ## Flags
 

@@ -195,11 +195,16 @@ def resolve_weights(file_weights: dict[str, Any] | None, overrides: dict[str, fl
     return {key: value / total for key, value in weights.items()}
 
 
+def fails_moat(option: dict[str, Any]) -> bool:
+    """An agent could rebuild it, a cheaper tool exists, and nothing is hard to copy."""
+    moat = option.get("moat", {})
+    return bool(moat.get("agent_rebuild_fast") and moat.get("cheaper_tool_exists") and not moat.get("hard_to_copy"))
+
+
 def _flags(option: dict[str, Any], scores: dict[str, float], as_of: date, stale_after: int) -> list[str]:
     flags: list[str] = []
-    moat = option.get("moat", {})
-    if moat.get("agent_rebuild_fast") and moat.get("cheaper_tool_exists") and not moat.get("hard_to_copy"):
-        flags.append("fails moat test: keep as an internal engine, not a product")
+    if fails_moat(option):
+        flags.append("fails moat test: sell what exists, no build compute; keep as an engine, not a product")
     evidence = option.get("evidence", [])
     if not evidence:
         flags.append("no evidence cited")
@@ -230,7 +235,10 @@ def rank(portfolio: dict[str, Any], *, as_of: date | None = None, overrides: dic
     stale_after = int(_number(portfolio.get("stale_after_days", DEFAULT_STALE_AFTER_DAYS), "stale_after_days"))
 
     ranked: list[Ranked] = []
+    moatless: set[str] = set()
     for option in options:
+        if fails_moat(option):
+            moatless.add(option["id"])
         scores = score_option(option)
         total = sum(weights[c] * scores[c] for c in CRITERIA) / 5.0 * 100.0
         ranked.append(
@@ -246,9 +254,11 @@ def rank(portfolio: dict[str, Any], *, as_of: date | None = None, overrides: dic
         )
     ranked.sort(key=lambda r: (-r.total, r.id))
 
-    # Compute share: squared totals so the leaders get clearly more, nothing
-    # for lines under the pause line.
-    funded = [r for r in ranked if r.total >= PAUSE_BELOW]
+    # Compute share: squared totals so the leaders get clearly more. Nothing
+    # for lines under the pause line, and nothing for lines that fail the moat
+    # test: a quick sale can rank them high, but building more of something an
+    # agent can copy in minutes is not where compute should go.
+    funded = [r for r in ranked if r.total >= PAUSE_BELOW and r.id not in moatless]
     denominator = sum(r.total**2 for r in funded)
     for r in ranked:
         if r in funded and denominator:

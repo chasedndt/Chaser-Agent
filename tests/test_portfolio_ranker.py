@@ -148,3 +148,18 @@ def test_cli_reports_a_bad_file_without_a_traceback(tmp_path, capsys):
     path.write_text("{}", encoding="utf-8")
     assert cli_main(["rank", "--input", str(path)]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+def test_a_line_that_fails_the_moat_test_keeps_its_rank_but_gets_no_compute():
+    quick_sale = _option(
+        "fogcards",
+        weeks_to_first_revenue=0,
+        recurring="one_off",
+        moat={"agent_rebuild_fast": True, "cheaper_tool_exists": True, "hard_to_copy": []},
+        traction={"paying_customers": 1},
+    )
+    result = pf.rank(_portfolio(quick_sale, _option("harbordesk")))
+    first = result["ranking"][0]
+    assert first["id"] == "fogcards"
+    assert first["compute_share"] == 0.0
+    assert result["ranking"][1]["compute_share"] == 1.0
