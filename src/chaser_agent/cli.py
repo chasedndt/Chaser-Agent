@@ -577,6 +577,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_agent_commands(subparsers)
     add_decide_command(subparsers)
 
+    from chaser_agent.portfolio import add_rank_command
+
+    add_rank_command(subparsers)
+
     doctor = subparsers.add_parser(
         "doctor", help="Read-only private-runtime and loopback-port preflight; never reads the token value.",
     )
