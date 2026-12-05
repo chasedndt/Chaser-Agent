@@ -38,6 +38,7 @@ Without the installed launcher: `python -m chaser_agent.portfolio --input portfo
         "hard_to_copy": ["history_that_builds_up", "named_person_accountable"]
       },
       "traction": {"paying_customers": 0, "committed_partners": 0, "warm_contacts": 2},
+      "marketing": {"films_ready": 3, "channel_active": true, "audience": 1200},
       "evidence": [{"path": "records/harbordesk.md", "observed_at": "2027-03-01", "note": "pilot notes"}],
       "blockers": [
         {"what": "payment account checks", "owner": "operator", "blocks_revenue": true, "adds_weeks": 2, "done": false}
@@ -53,18 +54,20 @@ Without the installed launcher: `python -m chaser_agent.portfolio --input portfo
 - `monthly_cost_gbp`, `upfront_cost_gbp`: cash out. Upfront cost is spread over six months.
 - `moat`: the moat test. `hard_to_copy` takes only `installed_on_customer_machines`, `history_that_builds_up`, `record_across_vendors`, `hosted_layer`, `named_person_accountable`. The interface, the feature list and the cryptography are not moats.
 - `traction`: real counts from records, never estimates.
+- `marketing`: how ready the line is to be seen: films ready to post, whether its own channel posted in the last 30 days, and its audience. A line nobody can see yet scores 0 here, and is flagged.
 - `evidence`: the records each figure came from, with the date they were read.
 
 ## Scores (each 0 to 5)
 
 | Criterion | Rule | Default weight |
 |---|---|---|
-| time_to_revenue | `5 / (1 + effective_weeks / 4)`: 4 weeks scores 2.5 | 0.30 |
+| time_to_revenue | `5 / (1 + effective_weeks / 4)`: 4 weeks scores 2.5 | 0.25 |
 | recurring | subscription 5, retainer 4, repeat per job 3, one-off 1.5, variable 0.5, none 0 | 0.20 |
 | traction | 5 with any paying customer, else `min(4, 2 × committed partners + 0.5 × warm contacts)` | 0.15 |
 | moat | one point per distinct hard-to-copy kind (at most 3), +1 if an agent could not rebuild it fast, +1 if no free or cheaper tool does the job | 0.15 |
-| effort | `5 / (1 + owner_hours / 5)`: 5 hours a week scores 2.5 | 0.10 |
-| cost | `5 / (1 + (monthly + upfront / 6) / 50)`: £50 a month scores 2.5 | 0.10 |
+| marketing | 0.5 per ready film (at most 2.5), +1.5 if its own channel posted in the last 30 days, + up to 1 for audience (1 at 5,000) | 0.10 |
+| effort | `5 / (1 + owner_hours / 5)`: 5 hours a week scores 2.5 | 0.075 |
+| cost | `5 / (1 + (monthly + upfront / 6) / 50)`: £50 a month scores 2.5 | 0.075 |
 
 The weights favour a first recurring income soon. File weights and `--weight` overrides are applied in that order, then renormalised to sum to 1.
 

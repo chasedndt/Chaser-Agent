@@ -24,15 +24,16 @@ from typing import Any
 
 SCHEMA = "chaser-agent.portfolio.v1"
 
-CRITERIA = ("time_to_revenue", "recurring", "traction", "moat", "effort", "cost")
+CRITERIA = ("time_to_revenue", "recurring", "traction", "moat", "marketing", "effort", "cost")
 
 DEFAULT_WEIGHTS: dict[str, float] = {
-    "time_to_revenue": 0.30,
+    "time_to_revenue": 0.25,
     "recurring": 0.20,
     "traction": 0.15,
     "moat": 0.15,
-    "effort": 0.10,
-    "cost": 0.10,
+    "marketing": 0.10,
+    "effort": 0.075,
+    "cost": 0.075,
 }
 
 # Income kinds, from steadiest to least predictable.
@@ -148,6 +149,24 @@ def score_traction(traction: dict[str, Any]) -> float:
     return min(4.0, 2.0 * committed + 0.5 * warm)
 
 
+def score_marketing(marketing: dict[str, Any]) -> float:
+    """How ready a line is to be seen: films made, a channel posting now, an audience.
+
+    Half a point per ready film (at most 2.5), 1.5 if its own channel posted in
+    the last 30 days, and up to 1 for audience size (1 at 5,000 followers).
+    A line nobody can see yet scores 0, however good it looks on paper.
+    """
+    if not isinstance(marketing, dict):
+        raise PortfolioError("marketing must be an object")
+    films = _number(marketing.get("films_ready", 0), "marketing.films_ready")
+    audience = _number(marketing.get("audience", 0), "marketing.audience")
+    score = min(2.5, 0.5 * films)
+    if marketing.get("channel_active"):
+        score += 1.5
+    score += min(1.0, audience / 5000.0)
+    return score
+
+
 def open_blockers(option: dict[str, Any]) -> list[dict[str, Any]]:
     blockers = option.get("blockers", [])
     if not isinstance(blockers, list):
@@ -177,6 +196,7 @@ def score_option(option: dict[str, Any]) -> dict[str, float]:
         "recurring": RECURRING_KINDS[kind],
         "traction": score_traction(option.get("traction", {})),
         "moat": score_moat(option.get("moat", {})),
+        "marketing": score_marketing(option.get("marketing", {})),
         "effort": _smooth(hours, HALF_SCORE_HOURS),
         "cost": _smooth(monthly + upfront / 6.0, HALF_SCORE_COST_GBP),
     }
@@ -218,6 +238,8 @@ def _flags(option: dict[str, Any], scores: dict[str, float], as_of: date, stale_
             flags.append(f"waits on {blocker['owner']}: {blocker.get('what', 'unnamed blocker')}")
     if scores["traction"] == 0:
         flags.append("no contact or customer yet")
+    if scores["marketing"] < 1:
+        flags.append("little to show yet: no films or active channel")
     return flags
 
 

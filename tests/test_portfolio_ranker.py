@@ -163,3 +163,13 @@ def test_a_line_that_fails_the_moat_test_keeps_its_rank_but_gets_no_compute():
     assert first["id"] == "fogcards"
     assert first["compute_share"] == 0.0
     assert result["ranking"][1]["compute_share"] == 1.0
+
+
+def test_marketing_readiness_lifts_a_line_people_can_already_see():
+    seen = _option("harbordesk", marketing={"films_ready": 5, "channel_active": True, "audience": 5000})
+    unseen = _option("quaymail")
+    assert pf.score_marketing(seen["marketing"]) == 5.0
+    assert pf.score_marketing({}) == 0.0
+    result = pf.rank(_portfolio(unseen, seen))
+    assert result["ranking"][0]["id"] == "harbordesk"
+    assert any("little to show" in f for f in result["ranking"][1]["flags"])
