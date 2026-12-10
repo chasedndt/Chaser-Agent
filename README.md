@@ -1,20 +1,20 @@
 # Chaser Agent
 
+**31 October 2026:** the [agent loop](docs/01_Product/Chaser-Agent-Agent-Loop.md) now runs locally with real tool use on `127.0.0.1:8765`, approval by exact digest and a saved, hash-chained record of every step. It moves past the P0.1 tool-free boundary described below at the operator's direction. Mail, publishing, payment and deployment still have no route through it. The review-only harness remains available with `serve --review-only`, and sections below that describe P0.1 refer to that path.
+
+Engineering preview: [18-layer architecture](docs/01_Product/Runtime-Architecture.md), [interactive map](https://chaseos.ai/chaser-agent/architecture/), and [conversational companion research programme](docs/research/2026-09-27-conversational-harness-roadmap.md). The local HUD can minimize to the taskbar and toggle always-on-top. General conversation and Hermes/OpenClaw/computer-use integration remain in development.
+
+### Inside Chaser: the engineering guide
+
+[Explore all 18 responsibilities](https://chaseos.ai/chaser-agent/architecture/) or [read the local gateway instructions](https://chaseos.ai/chaser-agent/architecture/#run-local). The website is explanatory documentation; it does not start your agent, read your files or connect to localhost. The refreshed guide is published and browser-verified; its release evidence and remaining limits are tracked in the [experience record](docs/01_Product/2026-09-28-Engineering-Experience.md).
+
+The engineering checkout provides `doctor` (read-only preflight), `serve` (local API), `desktop` (API plus native HUD), `hud` and `voice-mode`. There are no `gateway` or `stop` aliases yet. Stop `serve` with Ctrl+C in its original terminal; close the combined desktop HUD to stop its owned server. The default bind is `127.0.0.1:8765`, not a public or LAN endpoint. A successful launch does not connect a reasoning provider or computer-use executor.
+
 **Standalone-first. Local-first. Evidence-linked. Human-governed. ChaseOS-enhanced.**
 
 Chaser Agent is a standalone-first, local-first agent harness for turning goals and sources into evidence-linked, reviewable work. Its MIT-licensed core runs independently, learns from explicit human review, preserves approved local memory, and curates a user-owned provenance map. Optional ChaseOS integration adds shared governance, cross-runtime orchestration, shared canonical state, policy, approvals, routing, and cross-project memory.
 
 ![Chaser Agent canonical identity](brand/chaser-agent/releases/v1.0.0/public-identity/chaser-agent_github-readme-hero_1600x900.webp)
-
-## Inside Chaser: explore the engineering
-
-[![Inside Chaser engineering guide: mascot, navigation and architecture entry](docs/media/chaser-engineering-guide-2026-09-28.png)](https://chaseos.ai/chaser-agent/architecture/)
-
-[Explore all 18 layers](https://chaseos.ai/chaser-agent/architecture/) · [Local gateway instructions](https://chaseos.ai/chaser-agent/architecture/#run-local) · [Engineering preview branch](https://github.com/chasedndt/Chaser-Agent/tree/codex/2026-09-27-standalone-http-foundation)
-
-The guide explains each responsibility, what has been implemented, and what still needs proof. Search the layers, take the guided tour, or inspect the local command sequence. The mascot is illustrative—not a recording of autonomous work. The public website does not start an agent or access your files.
-
-**Release boundary:** the local HTTP API and native HUD belong to the separate engineering preview branch, not this `main` release. That branch provides `doctor`, `serve` and `desktop`, with a default loopback address of `127.0.0.1:8765`. Stop `serve` with Ctrl+C in its original terminal, or close the combined desktop HUD. Dedicated `gateway` and `stop` aliases do not exist yet. General reasoning and real computer-use execution remain unconnected. See the [guide update record](docs/01_Product/2026-09-28-Engineering-Guide-Publication.md).
 
 ## See the review boundary
 
@@ -86,6 +86,24 @@ See:
 ## Current maturity
 
 Chaser Agent is a **P0.1 / pre-alpha standalone deterministic harness**. The canonical visual asset release and browser-local one-time run are public consumer surfaces; provider routing, browser authority, autonomous execution and managed hosting remain future engineering lanes.
+
+An isolated engineering worktree now also has a [local HTTP foundation](docs/05_Runtime_Adapters/Chaser-Agent-Local-HTTP.md): a token-protected `127.0.0.1:8765` source-review API that retains the original submitted public text with each pending run. After operator-approved ACL repair and token rotation on 2026-09-27, the private local service passed a live create/read and authorization smoke test. See the [18-layer interactive architecture map](docs/01_Product/Runtime-Architecture.html) and [Mermaid architecture](docs/01_Product/Runtime-Architecture.md). This is a local engineering snapshot, not a released version. An optional Pocket Alba library prewarms locally and generates offline speech-out jobs behind the same token. A separate [opt-in offline voice-input command](docs/05_Runtime_Adapters/Chaser-Agent-Local-Voice-Input.md) transcribes bounded microphone takes as unverified drafts, can play a fixed acknowledgement, and now has a narrowly allowlisted read-only service-status reply. It does not generally reason over the request or dispatch actions. The desktop HUD has a tested, executor-gated control-and-acknowledgement path, but no real computer-use executor is attached. This is local engineering evidence, not a merged release or a complete conversational agent.
+
+New HTTP review runs include a read-time SHA-256 integrity record; changed artifacts are refused, and older runs without that record are labelled unverified. This detects file drift but does not make the local files immutable or replace human review.
+
+A `desktop` CLI now owns the loopback API and a visible idle HUD in one foreground process, shows its fixed port, and stops its owned server when the window closes. The initial broad-ACL blocker was repaired with operator approval on 27 September; later live desktop evidence is recorded in the runtime logs. That historical launch does not prove a listener is running now. This does not automatically start the microphone or enable computer use.
+
+The local HTTP listener now caps simultaneous client handlers at 16 and returns `503` when full, in addition to its authenticated POST rate limit. This bounds one local connection-exhaustion path; it does not make the service safe for public or LAN exposure.
+
+Run `python -m chaser_agent.cli doctor --data-dir <local-runtime-directory>` for a read-only check of the runtime ACLs and fixed loopback port before launching. It never reads the bearer-token value or changes permissions; a clear preflight still does not prove successful startup.
+
+An optional `desktop --model-dir <pinned-local-STT-model>` adds a push-to-talk panel: Talk starts one bounded take, Cancel discards it, and the transcript is shown as an unverified in-memory draft. With an explicitly configured local Pocket Alba library, the operator may separately click Speak status for a few exact read-only questions. No microphone opens on launch, and neither a draft nor a button click grants tool authority. The panel has synthetic visual QA and local-model-load proof, not operator microphone or audible-response acceptance.
+
+During a spoken status reply, an explicit **Talk next** click now requests cancellation and waits for the speech worker to finish before opening the next bounded take. This ordering is tested with fake devices; audible interruption and real microphone behavior remain unverified.
+
+The native HUD now wraps its status text and reflows controls into two rows at narrow window widths. The [local visual-QA receipt](logs/build/2026-09-27-talk-next-hud-qa.md) records readable Talk-next and computer-use labels at the tested width; keyboard, assistive-technology and real-device acceptance remain open.
+
+Pending local speech can now be cancelled from the HUD or its token-protected HTTP route. Cancellation is recorded so late audio is not exposed after restart; a fake-worker recovery test passes. HUD playback now uses short output-only PCM chunks and aborts pending output on cancellation in the optional speech environment. Actual audible quality and stop latency remain unverified.
 
 Verified P0.1 implementation:
 
