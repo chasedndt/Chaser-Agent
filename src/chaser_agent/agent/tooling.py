@@ -75,6 +75,10 @@ class AgentTool:
     max_calls_per_session: int = 40
     check: ScopeCheck | None = None
     toolset: str = "core"
+    # Plain words for the HUD, supplied by whoever registers the tool, so a pack's own tools are described without the
+    # core naming them: `label` says what happened ("Read an advert"), `ask_label` asks before it happens.
+    label: str = ""
+    ask_label: str = ""
     # Tools that share a budget, such as every tool from one MCP server: together they may run this many times a session.
     call_group: str = ""
     max_calls_per_group: int = 0

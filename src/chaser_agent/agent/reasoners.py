@@ -335,7 +335,7 @@ class ChaseOSCloudReasoner:
         def call() -> None:
             deadline = started + timeout
             result["reply"] = self._post(body, max(1.0, deadline - time.monotonic()))
-            # The gateway sometimes answers 502 and is fine a moment later, so one more try; never more.
+            # The gateway sometimes answers 502 and is fine a moment later, so one more try on the same route.
             if result["reply"][0] in CLOUD_RETRY_STATUSES | {0} and not cancel.is_set() and deadline - time.monotonic() > 5:
                 time.sleep(1)
                 result["reply"] = self._post(body, max(1.0, deadline - time.monotonic()))

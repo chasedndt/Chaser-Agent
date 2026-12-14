@@ -22,6 +22,7 @@ from threading import Event
 from typing import Any
 
 from chaser_agent.agent.context import MAX_CONTEXT_CHARS, build_system_prompt, render_transcript
+from chaser_agent.agent import objective
 from chaser_agent.agent.events import EventLog, utc_now, with_io_retry
 from chaser_agent.agent.guards import Limits, SpendLedger, spend_stop
 from chaser_agent.agent.protocol import AskHuman, Finish, ReplyRejected, ToolAction, parse_reply
@@ -172,6 +173,7 @@ class AgentRuntime:
         schedule: dict[str, Any] | None = None,
         delivery: dict[str, Any] | None = None,
         standing_grant: dict[str, Any] | None = None,
+        route_text: str | None = None,
     ) -> dict[str, Any]:
         message = self._clean_message(message)
         if permission_mode not in PERMISSION_MODES:
@@ -180,7 +182,9 @@ class AgentRuntime:
             raise ValueError("A scheduled run never runs in bypass mode")
         if standing_grant and not schedule:
             raise ValueError("Only a schedule's run carries a standing grant")
-        workflow = self.workflows.get(workflow_id or "") or self.route_workflow(message)
+        # A caller that attaches context can route on the person's own words only, so a phrase
+        # inside an attached record doesn't pick the workflow.
+        workflow = self.workflows.get(workflow_id or "") or self.route_workflow(route_text or message)
         if workflow_id and workflow.workflow_id != workflow_id:
             raise NotFound(f"workflow {workflow_id}")
         if reasoner_id != "auto" and reasoner_id not in self.reasoners:
@@ -324,7 +328,7 @@ class AgentRuntime:
             if images:
                 session["transcript"][-1]["images"] = self._store_images(session, images)
             session.update(goal=message, turn=session["turn"] + 1, steps_used=0, active_seconds=0.0, status="queued", final_answer=None, error=None, mood=None,
-                           repeat_counts={}, loop_denials=0)
+                           repeat_counts={}, loop_denials=0, objective=None, objective_retries=0, objective_best=None)
             self._logs[session_id].append("message", text=message, turn=session["turn"])
             self._save(session)
         self._start(session_id)
@@ -341,7 +345,7 @@ class AgentRuntime:
             row = {"answer_id": answer_id, "question_id": question_id, "question": pending["question"], "text": text, "at": utc_now()}
             session["answers"].append(row)
             session["transcript"].append({"role": "human_answer", "answer_id": answer_id, "question_id": question_id, "text": text})
-            session.update(pending=None, status="queued")
+            session.update(pending=None, status="queued", objective=None, objective_retries=0, objective_best=None)
             self._logs[session_id].append("question_answered", question_id=question_id, answer_id=answer_id, text=text)
             self._save(session)
         self._start(session_id)
@@ -434,6 +438,7 @@ class AgentRuntime:
                 "always_allow": list(session.get("always_allow", [])),
                 "plan": list(session["plan"]),
                 "final_answer": session["final_answer"],
+                "objective": session.get("objective"),
                 "error": session["error"],
                 "created_at": session["created_at"],
                 "updated_at": session["updated_at"],
@@ -496,6 +501,8 @@ class AgentRuntime:
             waiting = [row["id"] for row in self._sessions.values() if row["status"] in {"awaiting_human", "awaiting_approval"}]
             return {
                 "tools": [self.toolbox.get(tool_id).catalogue_entry() for tool_id in self.toolbox.ids()],
+                "tool_labels": {tool_id: {"done": tool.label, "ask": tool.ask_label} for tool_id in self.toolbox.ids()
+                                if (tool := self.toolbox.get(tool_id)).label or tool.ask_label},
                 "workflows": [{"id": w.workflow_id, "title": w.title, "max_steps": w.max_steps} for w in self.workflows.values()],
                 "examples": [example for w in self.workflows.values() for example in w.examples][:4],
                 "reasoners": self._live_routes(),
@@ -592,7 +599,8 @@ class AgentRuntime:
     def _finish(self, session: dict[str, Any], status: str, *, answer: str | None = None, error: str | None = None) -> None:
         with self._lock:
             session.update(status=status, final_answer=answer, error=error)
-            self._logs[session["id"]].append("turn_finished", status=status, answer=answer, error=error, steps=session["steps_used"])
+            self._logs[session["id"]].append("turn_finished", status=status, answer=answer, error=error, steps=session["steps_used"],
+                                             objective=session.get("objective"))
             self._save(session)
 
     def _drive(self, session: dict[str, Any]) -> None:
@@ -675,6 +683,11 @@ class AgentRuntime:
             )
             with self._lock:
                 session["transcript"].append({"role": "assistant", "text": reply.text})
+                if parsed.set_aside_final:
+                    session["transcript"].append({"role": "note", "text": (
+                        "Your final answer was set aside because it shared a step with tool calls and was written before "
+                        "their results. The tools ran; give the final answer in its own step once you have read them.")})
+                    self._logs[session_id].append("final_set_aside", step=step, reply_sha256=reply_sha)
             if self._apply_actions(session, parsed.actions, grants, step):
                 return
             with self._lock:
@@ -695,6 +708,10 @@ class AgentRuntime:
         """Returns True when the thread should stop: finished or waiting for a person."""
         session_id = session["id"]
         for index, action in enumerate(actions):
+            if isinstance(action, (Finish, AskHuman)):
+                action = self._objective_allows_stop(session, action)
+                if action is None:
+                    return False
             if isinstance(action, Finish):
                 self._finish(session, "finished", answer=action.answer)
                 return True
@@ -705,7 +722,7 @@ class AgentRuntime:
                         "kind": "question", "id": question_id, "question": action.question,
                         "question_kind": action.kind, "options": list(action.options), "at": utc_now(),
                     })
-                    self._logs[session_id].append("question_asked", question_id=question_id, question=action.question, kind=action.kind, options=list(action.options))
+                    self._logs[session_id].append("question_asked", question_id=question_id, question=action.question, kind=action.kind, options=list(action.options), objective=session.get("objective"))
                     self._save(session)
                 return True
             assert isinstance(action, ToolAction)
@@ -787,6 +804,70 @@ class AgentRuntime:
         if not grant or session.get("turn") != 1 or session.get("permission_mode") != "ask" or tool_id not in (grant.get("tools") or []):
             return None
         return f"standing grant, set by {grant.get('set_by')} on {grant.get('set_at')}"
+
+    def _verifier_completion(self, session: dict[str, Any]) -> Any:
+        """A one-shot model call on the session's own reasoner, for a workflow's claim verifier."""
+        reasoner = self.reasoners.get(session.get("reasoner_used") or "")
+        cancel = self._cancels.get(session["id"]) or Event()
+
+        def complete(system: str, prompt: str) -> str:
+            if reasoner is None:
+                raise RuntimeError("no reasoner for this session")
+            return reasoner.complete(system, prompt, timeout=150, cancel=cancel).text
+        return complete
+
+    def _turn_calls(self, session_id: str) -> list[dict[str, Any]]:
+        """Tool calls since the person's last message, with their arguments and how they ended."""
+        rows = self._logs[session_id].after(0, 100_000)
+        start = max((i for i, row in enumerate(rows) if row["type"] in ("session_created", "message", "question_answered")), default=0)
+        calls: dict[str, dict[str, Any]] = {}
+        for row in rows[start:]:
+            data = row.get("data") or {}
+            if row["type"] == "tool_started":
+                calls[data.get("call_id")] = {"tool": data.get("tool"), "args": data.get("args") or {}, "status": None}
+            elif row["type"] == "tool_finished" and data.get("call_id") in calls:
+                calls[data["call_id"]]["status"] = data.get("status")
+        return list(calls.values())
+
+    def _objective_allows_stop(self, session: dict[str, Any], action: Any) -> Any:
+        """Score the turn before it ends. Too low, with retries and steps left: keep working (None).
+
+        When it does stop, it ends on the best-scoring answer of the turn rather than simply the last,
+        as Self-Refine selects its best round (Madaan et al. 2023), so a retry can't make it worse."""
+        workflow = self._workflow(session)
+        if not workflow.objective_check:
+            return action
+        transcript = session["transcript"]
+        start = max((i for i, row in enumerate(transcript) if row.get("role") in ("user", "human_answer")), default=0)
+        ending = "final" if isinstance(action, Finish) else "ask"
+        verdict = objective.assess(session["goal"], transcript[start + 1:], ending=ending,
+                                   answer=action.answer if ending == "final" else action.question,
+                                   calls=self._turn_calls(session["id"]), requires=workflow.objective_requires)
+        if ending == "final" and verdict.met and workflow.objective_verifier is not None:
+            findings, error = objective.verify_claims(workflow.objective_verifier, session["goal"], action.answer,
+                                                      transcript[start + 1:], self._verifier_completion(session))
+            verdict = objective.with_contradictions(verdict, findings, error)
+        retries = int(session.get("objective_retries") or 0)
+        room = session["steps_used"] < workflow.max_steps - 1
+        retry = not verdict.met and retries < objective.MAX_RETRIES and room
+        record = verdict.as_record()
+        best = session.get("objective_best")
+        chosen = action
+        with self._lock:
+            if ending == "final" and (best is None or verdict.score > best["score"]):
+                session["objective_best"] = best = {"score": verdict.score, "answer": action.answer, "record": record}
+            if not retry and best is not None and best["score"] > verdict.score:
+                chosen, record = Finish(best["answer"]), {**best["record"], "chosen_from_earlier_attempt": True}
+            extra = {"chosen_from_earlier_attempt": True} if chosen is not action else {}
+            self._logs[session["id"]].append("objective_checked", ending=ending, decision="retry" if retry else "stop",
+                                             **verdict.as_record(), **extra)
+            if retry:
+                session["objective_retries"] = retries + 1
+                transcript.append({"role": "note", "text": objective.retry_note(verdict, retries + 1)})
+            else:
+                session["objective"] = record
+            self._save(session)
+        return None if retry else chosen
 
     def _execute(self, session: dict[str, Any], tool: AgentTool, args: dict[str, Any], call_id: str) -> None:
         session_id = session["id"]
