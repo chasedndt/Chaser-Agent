@@ -17,7 +17,8 @@ MAX_REVIEWER = 60
 
 
 def _cloud(runtime: Any) -> Any:
-    return runtime.reasoners.get("chaseos-cloud")
+    cloud = runtime.reasoners.get("chaseos-cloud")
+    return getattr(cloud, "main", cloud)  # with reserves set up, the Cloud route sits inside their chain
 
 
 def _key_state(runtime: Any) -> dict[str, Any]:

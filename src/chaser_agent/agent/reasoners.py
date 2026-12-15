@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -53,6 +54,8 @@ class ReasonerReply:
     usage: dict[str, Any] | None = None
     # Routes tried before this one answered, with why each failed: set when a reserve answered.
     fallbacks: tuple[str, ...] | None = None
+    # The route object that really answered, when it was one of several: the receipt and the cost follow it.
+    answered_by: Any = None
 
 
 class Reasoner(Protocol):
@@ -65,14 +68,21 @@ class Reasoner(Protocol):
 
 
 def _run_cancellable(command: list[str], *, stdin: str, timeout: float, cancel: Event, env: dict[str, str] | None = None, cwd: str | None = None) -> tuple[int, str]:
+    code, stdout, _ = _run_capturing(command, stdin=stdin, timeout=timeout, cancel=cancel, env=env, cwd=cwd, keep_stderr=False)
+    return code, stdout
+
+
+def _run_capturing(command: list[str], *, stdin: str, timeout: float, cancel: Event, env: dict[str, str] | None = None,
+                   cwd: str | None = None, keep_stderr: bool = True) -> tuple[int, str, str]:
+    """As _run_cancellable, also keeping stderr so a route can tell a used-up allowance from a fault. Never logged."""
     process = subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if keep_stderr else subprocess.DEVNULL,
         encoding="utf-8", errors="replace", env=env, cwd=cwd, creationflags=NO_WINDOW,
     )
     result: dict[str, str] = {}
 
     def communicate() -> None:
-        result["stdout"], _ = process.communicate(stdin)
+        result["stdout"], result["stderr"] = process.communicate(stdin)
 
     worker = threading.Thread(target=communicate, daemon=True)
     worker.start()
@@ -85,7 +95,15 @@ def _run_cancellable(command: list[str], *, stdin: str, timeout: float, cancel: 
             if cancel.is_set():
                 raise ReasonerUnavailable("cancelled", "the operator cancelled this turn")
             raise ReasonerUnavailable("timeout", f"no reply within {int(timeout)} seconds")
-    return process.returncode, result.get("stdout", "")
+    return process.returncode, result.get("stdout") or "", result.get("stderr") or ""
+
+
+# How the plan programs say an allowance is used up. Matched to classify the stop, never stored or shown.
+_LIMIT_WORDS = re.compile(r"usage limit|limit reached|rate limit|too many requests|\b429\b|quota|out of credits|hit your limit", re.IGNORECASE)
+
+
+def says_limit(text: str) -> bool:
+    return bool(_LIMIT_WORDS.search(text or ""))
 
 
 class ClaudeCliReasoner:
@@ -93,6 +111,9 @@ class ClaudeCliReasoner:
 
     reasoner_id = "claude-cli"
     label = "Claude (Claude Code login)"
+    # A personal Claude plan: the guard keeps it to interactive tasks, never a headless job.
+    route_kind = "plan"
+    provider = "anthropic"
 
     def __init__(self, model: str = "sonnet", executable: str | None = None) -> None:
         self.model = model
@@ -143,6 +164,8 @@ class ClaudeCliReasoner:
         text = value.get("result")
         if value.get("is_error") or not isinstance(text, str) or not text.strip():
             detail = str(text or value.get("terminal_reason") or "error")[:300]
+            if says_limit(detail):
+                raise ReasonerUnavailable("plan_limit", "The Claude plan's usage limit is reached.")
             raise ReasonerUnavailable("route_error", detail)
         return ReasonerReply(text, self.reasoner_id, self.model, round(time.monotonic() - started, 3))
 
@@ -152,6 +175,8 @@ class HermesTextReasoner:
 
     reasoner_id = "hermes-text"
     label = "Hermes (OpenAI subscription)"
+    route_kind = "plan"
+    provider = "openai"
 
     def __init__(self, python_executable: str, script: Path, model: str = "gpt-5.6-sol") -> None:
         self.python_executable = python_executable
@@ -221,6 +246,8 @@ class ChaseOSCloudReasoner:
 
     reasoner_id = "chaseos-cloud"
     label = "ChaseOS Cloud"
+    route_kind = "cloud"  # its rung on the ladder (agent/routes.py)
+    provider = "chaseos"
     max_context_chars = 120_000
     sees_images = True  # OpenAI-style image parts; whether the model reads them depends on the model
 
@@ -370,6 +397,12 @@ class ChaseOSCloudReasoner:
             from chaser_agent.cloud_key import PLAN_PROBLEM
 
             raise self._refuse("plan", f"{PLAN_PROBLEM} (HTTP 409: {_gateway_said(value)[:160]})")
+        if status == 429 and self.reasoner_id != "chaseos-cloud":
+            # Tell a used-up allowance from a fault, so the ladder knows when to hand the job on.
+            error = value.get("error") if isinstance(value.get("error"), dict) else {}
+            if error.get("code") == "insufficient_quota":
+                raise self._refuse("out_of_credits", f"{self.label} has no credit left with {self.provider}.")
+            raise ReasonerUnavailable("rate_limited", f"{self.label} is rate limited by {self.provider}.")
         if status != 200:
             # Keep the gateway's own explanation (e.g. a 409 plan or allowance conflict) instead of only the number.
             error = value.get("error") if isinstance(value, dict) else None
@@ -391,15 +424,16 @@ class ChaseOSCloudReasoner:
 class OpenAICompatibleReasoner(ChaseOSCloudReasoner):
     """Any provider with an OpenAI-style chat API, chosen in `chaser model`: OpenRouter, OpenAI, Gemini, a local Ollama...
 
-    Same loop, same JSON-mode request and the same rule as ChaseOS Cloud: a refusal or an empty balance stops the
-    turn and says so; nothing switches provider behind the person's back. The key leaves the environment at start.
+    Same loop and same JSON-mode request as ChaseOS Cloud. When its credit or rate limit runs out the ladder may hand
+    the job to a later rung, and the receipt says so. The key leaves the environment at start.
     """
 
     def __init__(self, provider_id: str, label: str, *, base_url: str, model: str, key: str = "", key_source: str = "",
                  needs_key: bool = True, max_tokens: int = 8000) -> None:
         super().__init__(key, model=model, base_url=base_url or "", max_tokens=max_tokens, key_source=key_source)
         self.base_url = (base_url or "").rstrip("/")
-        self.reasoner_id = provider_id
+        self.reasoner_id = self.provider = provider_id
+        self.route_kind = "local" if provider_id in {"ollama", "lmstudio"} and _on_this_computer(self.base_url) else "api_key"
         self.label = label
         self.needs_key = needs_key
 
@@ -440,6 +474,12 @@ class OpenAICompatibleReasoner(ChaseOSCloudReasoner):
                 "reason": missing[0] if missing else None}
 
 
+def _on_this_computer(base_url: str) -> bool:
+    from urllib.parse import urlsplit
+
+    return (urlsplit(base_url).hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
 MAX_RESERVES = 4
 
 
@@ -449,19 +489,46 @@ class ReserveChain:
     A refused or dead key, an empty balance, a plan refusal, a gateway error, no connection or a timeout moves on;
     a cancel never does. It's the person's own list, chosen in `chaser model reserve`, so moving on is not a silent
     switch: the reply records which route answered and why the earlier ones didn't, and the receipt keeps both.
+
+    The policy guard covers every member, not only the main route: `guarded` ties the chain to one job, and a member
+    the guard refuses for that job is passed over, so a personal plan kept as a reserve never takes client work.
     """
 
-    def __init__(self, main: Any, reserves: list[Any]) -> None:
+    def __init__(self, main: Any, reserves: list[Any], *, guard: Any = None) -> None:
+        self._guard = guard
         self.main, self.reserves = main, list(reserves)[:MAX_RESERVES]
         self.reasoner_id, self.label = main.reasoner_id, main.label
         members = [main, *self.reserves]
         self.max_context_chars = min(getattr(r, "max_context_chars", 120_000) for r in members)
         self.sees_images = any(getattr(r, "sees_images", False) for r in members)
 
+    @property
+    def model(self) -> str | None:
+        return getattr(self.main, "model", None)
+
+    def route_details(self) -> dict[str, str]:
+        """The main route's rung. Each reserve is checked on its own."""
+        from chaser_agent.agent import routes
+
+        route = routes.route_info(self.main)
+        return {"kind": route.kind, "provider": route.provider}
+
+    def guarded(self, guard: Any) -> "ReserveChain":
+        """This chain for one job. `guard` takes a route and returns the policy's decision, asked again at every step."""
+        return ReserveChain(self.main, self.reserves, guard=guard)
+
+    def _refused(self, route: Any) -> Any:
+        decision = self._guard(route) if self._guard else None
+        return decision if decision is not None and not decision.allowed else None
+
     def status(self) -> dict[str, Any]:
         state = dict(self.main.status())
         rows = []
         for reserve in self.reserves:
+            refused = self._refused(reserve)
+            if refused:
+                rows.append({"label": reserve.label, "model": getattr(reserve, "model", None), "available": False, "reason": refused.explanation})
+                continue
             try:
                 row = reserve.status()
             except Exception as exc:  # a reserve that can't even report must not hide the main route
@@ -480,6 +547,11 @@ class ReserveChain:
         for route in [self.main, *self.reserves]:
             if cancel.is_set():
                 raise ReasonerUnavailable("cancelled", "the operator cancelled this turn")
+            refused = self._refused(route)
+            if refused:
+                tried.append(f"{route.label}: {refused.explanation}"[:200])
+                last = last or ReasonerUnavailable(refused.reason, refused.explanation)
+                continue
             try:
                 state = route.status()
             except Exception:  # noqa: BLE001 - treat as unavailable
@@ -496,11 +568,9 @@ class ReserveChain:
                 tried.append(f"{route.label}: {exc.message}"[:200])
                 last = exc
                 continue
-            if tried:
-                from dataclasses import replace
+            from dataclasses import replace
 
-                reply = replace(reply, fallbacks=tuple(tried))
-            return reply
+            return replace(reply, fallbacks=tuple(tried) or None, answered_by=route)
         raise ReasonerUnavailable(last.code if last else "no_route", "Every route failed. " + " | ".join(tried))
 
 
@@ -514,6 +584,187 @@ def _about_the_plan(value: Any) -> bool:
     error = value.get("error") if isinstance(value, dict) else None
     words = " ".join(str(x) for x in ((error or {}).values() if isinstance(error, dict) else [error, value.get("message") if isinstance(value, dict) else ""]))
     return any(w in words.lower() for w in ("plan", "allowance", "entitlement", "quota", "credit", "subscription", "tier"))
+
+
+API_KEY_ENV = "CHASER_API_KEY"
+API_BASE_URL_ENV = "CHASER_API_BASE_URL"
+API_MODEL_ENV = "CHASER_API_MODEL"
+API_PROVIDER_ENV = "CHASER_API_PROVIDER"
+API_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+_PROVIDER_HOSTS = {"api.openai.com": "openai", "api.anthropic.com": "anthropic", "openrouter.ai": "openrouter",
+                   "api.groq.com": "groq", "api.mistral.ai": "mistral", "api.deepseek.com": "deepseek",
+                   "generativelanguage.googleapis.com": "google", "api.x.ai": "xai", "api.together.xyz": "together"}
+
+
+def provider_for(base_url: str) -> str:
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(base_url).hostname or "").lower()
+    return _PROVIDER_HOSTS.get(host) or host or "unknown"
+
+
+class ApiKeyReasoner(OpenAICompatibleReasoner):
+    """The person's own API key for any provider with an OpenAI-compatible endpoint. Billed by that provider, allowed for any job."""
+
+    reasoner_id = "own-api-key"
+    label = "Your own API key"
+    route_kind = "api_key"
+
+    def __init__(self, key: str = "", *, model: str = "", base_url: str = "", provider: str = "", max_tokens: int = 8000) -> None:
+        super().__init__("own-api-key", "Your own API key", base_url=base_url or API_DEFAULT_BASE_URL, model=model, key=key, max_tokens=max_tokens)
+        self.provider = provider or provider_for(self.base_url)
+
+    @classmethod
+    def from_environment(cls, environ: dict[str, str] | None = None, **kwargs: Any) -> "ApiKeyReasoner":
+        environ = os.environ if environ is None else environ
+        key = environ.pop(API_KEY_ENV, "")
+        return cls(key, model=kwargs.pop("model", "") or environ.get(API_MODEL_ENV, ""),
+                   base_url=kwargs.pop("base_url", "") or environ.get(API_BASE_URL_ENV, ""),
+                   provider=kwargs.pop("provider", "") or environ.get(API_PROVIDER_ENV, ""), **kwargs)
+
+    def _base_status(self) -> dict[str, Any]:
+        reason = None
+        if not self._key:
+            reason = f"No API key of your own is set. Start the service with {API_KEY_ENV} (and {API_MODEL_ENV}, {API_BASE_URL_ENV})."
+        elif not self.model:
+            reason = f"Name the model for your API key with {API_MODEL_ENV}."
+        return {"id": self.reasoner_id, "label": self.label, "available": reason is None, "provider": self.provider,
+                "model": self.model or None, "reason": reason}
+
+
+CODEX_EXECUTABLE_ENV = "CHASER_CODEX_EXECUTABLE"
+CODEX_MODEL_ENV = "CHASER_CODEX_MODEL"
+# Keys that would turn Codex onto an API key or another endpoint. The plan route runs on the ChatGPT sign-in only.
+_CODEX_HIDDEN = frozenset({"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "AZURE_OPENAI_API_KEY", API_KEY_ENV, CLOUD_KEY_ENV})
+_CODEX_FLAGS = [
+    "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
+    "-c", 'model_provider="openai"', "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
+    "-c", 'forced_login_method="chatgpt"',
+    "-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", "features.apply_patch_freeform=false",
+    "-c", "features.apps=false", "-c", "features.plugins=false", "-c", "features.multi_agent=false",
+    "-c", "features.js_repl=false", "-c", "features.code_mode=false", "-c", "features.computer_use=false",
+    "-c", "features.browser_use=false", "-c", "features.in_app_browser=false", "-c", "features.hooks=false",
+    "-c", "features.skip_host_skill_discovery=true", "-c", "features.image_generation=false",
+]
+_CODEX_PACKAGES = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+
+
+def _installed_codex() -> str | None:
+    """codex.exe inside the newest installed Codex desktop app (a Microsoft Store package), from the per-user registry.
+
+    The package folder is named after the app's version, so every update moves it and a written-down path goes stale."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    found: list[tuple[tuple[int, ...], str]] = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CODEX_PACKAGES) as packages:
+            index = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(packages, index)
+                except OSError:
+                    break
+                index += 1
+                if not name.startswith("OpenAI.Codex_"):
+                    continue
+                try:
+                    with winreg.OpenKey(packages, name) as package:
+                        root = winreg.QueryValueEx(package, "PackageRootFolder")[0]
+                    version = tuple(int(part) for part in name[len("OpenAI.Codex_"):].split("_")[0].split("."))
+                except (OSError, ValueError):
+                    continue
+                exe = Path(root) / "app" / "resources" / "codex.exe"
+                if exe.is_file():
+                    found.append((version, str(exe)))
+    except OSError:
+        return None
+    return max(found)[1] if found else None
+
+
+def find_codex() -> str | None:
+    """The Codex CLI to run: a named one first, then one on PATH, then the installed desktop app's own copy."""
+    return os.environ.get(CODEX_EXECUTABLE_ENV) or shutil.which("codex") or _installed_codex()
+
+
+class CodexPlanReasoner:
+    """The person's own ChatGPT plan, through their own Codex CLI on this computer, with every native tool off.
+
+    Codex keeps its own sign-in. This route never reads, copies or sends it: it runs `codex exec`
+    as the person would, with API keys taken out of its environment so it can only use the plan.
+    When the plan's limit is reached it says so, and the ladder moves the job on to a key or Cloud.
+    """
+
+    reasoner_id = "codex-plan"
+    label = "ChatGPT plan (Codex sign-in)"
+    route_kind = "plan"
+    provider = "openai"
+    max_context_chars = 110_000
+
+    def __init__(self, model: str = "", command: list[str] | None = None) -> None:
+        self.model = model or None
+        if command is None:
+            executable = find_codex()
+            command = [executable] if executable else []
+        self.command = list(command)
+        self._status: dict[str, Any] | None = None
+        self._status_at = 0.0
+
+    @classmethod
+    def from_environment(cls, environ: dict[str, str] | None = None) -> "CodexPlanReasoner":
+        environ = os.environ if environ is None else environ
+        return cls(model=environ.get(CODEX_MODEL_ENV, ""))
+
+    @staticmethod
+    def _environment() -> dict[str, str]:
+        from chaser_agent.model_providers import CATALOGUE
+
+        hidden = _CODEX_HIDDEN | {p.key_env for p in CATALOGUE if p.key_env}  # no provider's key is Codex's business
+        return {key: value for key, value in os.environ.items()
+                if key.upper() not in hidden and key not in _HARNESS_NAMES and not key.startswith(_HARNESS_PREFIXES)}
+
+    def status(self) -> dict[str, Any]:
+        if self._status is not None and time.monotonic() - self._status_at < 60:
+            return self._status
+        state: dict[str, Any] = {"id": self.reasoner_id, "label": self.label, "model": self.model}
+        if not self.command:
+            state.update(available=False, reason="Codex is not installed. Install it, then run: codex login")
+        else:
+            try:
+                done = subprocess.run([*self.command, "login", "status"], capture_output=True, encoding="utf-8", errors="replace",
+                                      timeout=45, env=self._environment(), creationflags=NO_WINDOW)
+                said = (done.stdout + done.stderr).lower()
+                if done.returncode == 0 and "chatgpt" in said:
+                    state.update(available=True, reason=None)
+                elif done.returncode == 0 and "api key" in said:
+                    state.update(available=False, reason="Codex is signed in with an API key, not a ChatGPT plan.")
+                else:
+                    state.update(available=False, reason="Codex is not signed in with ChatGPT. Run: codex login")
+            except (OSError, subprocess.SubprocessError):
+                state.update(available=False, reason="Codex could not be asked whether it is signed in.")
+        self._status, self._status_at = state, time.monotonic()
+        return state
+
+    def complete(self, system: str, transcript: str, *, timeout: float, cancel: Event) -> ReasonerReply:
+        if not self.command:
+            raise ReasonerUnavailable("not_installed", "Codex is not installed")
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="chaser-codex-") as folder:
+            output = Path(folder) / "answer.txt"
+            model = ["--model", self.model] if self.model else []
+            code, stdout, stderr = _run_capturing(
+                [*self.command, *_CODEX_FLAGS, *model, "--output-last-message", str(output), "-"],
+                stdin=system + "\n\nReturn only the requested reply. Use no native tools.\n\n" + transcript,
+                timeout=timeout, cancel=cancel, env=self._environment(), cwd=folder,
+            )
+            text = output.read_text(encoding="utf-8").strip() if output.is_file() else ""
+        if code or not text:
+            # Codex's own words are only classified here; they're never stored, so nothing it prints reaches a receipt.
+            if says_limit(stdout + "\n" + stderr):
+                raise ReasonerUnavailable("plan_limit", "The ChatGPT plan's usage limit is reached.")
+            raise ReasonerUnavailable("route_error", f"Codex could not answer (exit {code}). Check its ChatGPT sign-in and model access.")
+        return ReasonerReply(text, self.reasoner_id, self.model or "codex-default", round(time.monotonic() - started, 3))
 
 
 def _count(value: Any) -> int | None:
@@ -547,6 +798,8 @@ class BridgeReasoner:
 
     reasoner_id = "bridge"
     label = "Another harness over the local API"
+    route_kind = "bridge"
+    provider = "external"
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -608,6 +861,8 @@ class ScriptedReasoner:
 
     reasoner_id = "scripted"
     label = "Scripted test replies"
+    route_kind = "test"
+    provider = "scripted"
 
     def __init__(self, replies: list[str]) -> None:
         self.replies = list(replies)

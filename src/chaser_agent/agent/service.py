@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from chaser_agent.agent.builtin import register_builtin_tools
-from chaser_agent.agent.reasoners import BridgeReasoner, ChaseOSCloudReasoner, ClaudeCliReasoner, OpenAICompatibleReasoner, ReserveChain
+from chaser_agent.agent.reasoners import (
+    ApiKeyReasoner, BridgeReasoner, ChaseOSCloudReasoner, ClaudeCliReasoner, CodexPlanReasoner, OpenAICompatibleReasoner, ReserveChain,
+)
 from chaser_agent.agent.runtime import AgentRuntime
 from chaser_agent.agent.tooling import Toolbox
 from chaser_agent.agent.workflow import WorkflowSpec
@@ -67,24 +69,27 @@ def load_pack(path: Path, runtime: AgentRuntime) -> dict[str, Any]:
 
 
 def ordered_routes(claude_model: str = "sonnet", settings: dict | None = None) -> list:
-    """The provider chosen in `chaser model` comes first, so "auto" uses it; the others stay as named routes.
+    """Every route, with the provider chosen in `chaser model` first and its reserves behind it.
 
-    With nothing chosen, ChaseOS Cloud leads: it is the route allowed to run unattended work.
+    The ladder (agent/routes.py) decides the order "auto" tries them in. A chosen provider is tried first;
+    with nothing chosen it is the person's own plan, then their own API key, then ChaseOS Cloud.
     """
     from chaser_agent import chaser_home
     from chaser_agent import model_providers as providers
 
     settings = chaser_home.load() if settings is None else settings
     provider = providers.get(settings.get("provider"))
-    cloud, claude, bridge = ChaseOSCloudReasoner.from_environment(), ClaudeCliReasoner(model=claude_model), BridgeReasoner()
+    cloud, claude = ChaseOSCloudReasoner.from_environment(), ClaudeCliReasoner(model=claude_model)
+    codex, own_key = CodexPlanReasoner.from_environment(), ApiKeyReasoner.from_environment()
     if provider.kind == "openai":
-        routes = [OpenAICompatibleReasoner.from_settings(settings), cloud, claude, bridge]
+        main = OpenAICompatibleReasoner.from_settings(settings)
     elif provider.kind == "claude-cli":
-        routes = [claude, cloud, bridge]
+        main = claude
     else:
         if provider.id == "chaseos-cloud" and settings.get("model"):
             cloud.model = settings["model"]
-        routes = [cloud, claude, bridge]
+        main = cloud
+    routes = [main, *(r for r in (codex, claude, own_key, cloud) if r is not main), BridgeReasoner()]
     reserves = [r for r in (_reserve(entry, cloud, claude) for entry in (settings.get("reserves") or [])[:4]) if r is not None]
     if reserves:
         routes[0] = ReserveChain(routes[0], reserves)
@@ -133,6 +138,8 @@ def _start_scheduler(runtime: AgentRuntime, every: float = 20.0) -> None:
 def build_runtime(data_dir: Path, *, packs: tuple[Path, ...] = (), claude_model: str = "sonnet") -> AgentRuntime:
     toolbox = Toolbox()
     register_builtin_tools(toolbox, memory_database=data_dir / "agent" / "memory.db")
+    # The route ladder (agent/routes.py): the person's own plan, then their own API key, then ChaseOS Cloud.
+    # The guard picks per job, so a plan never takes client work and a Claude plan never takes a headless job.
     reasoners = ordered_routes(claude_model)
     runtime = AgentRuntime(data_dir, toolbox=toolbox, reasoners=reasoners)
     from chaser_agent import chaser_home
@@ -140,6 +147,8 @@ def build_runtime(data_dir: Path, *, packs: tuple[Path, ...] = (), claude_model:
 
     settings = chaser_home.load()
     runtime.limits = Limits.from_settings(settings.get("limits"))
+    if settings.get("provider") and settings["provider"] != "bridge":
+        runtime.default_reasoner = reasoners[0].reasoner_id  # the person's own choice leads the ladder; a pack may change it
     _start_approval_sweeper(runtime)
     runtime.mcp = add_mcp_tools(toolbox, settings)
     runtime.add_workflow(general_workflow(runtime.mcp.tool_ids))

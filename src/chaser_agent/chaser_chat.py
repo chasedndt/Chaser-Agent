@@ -189,7 +189,8 @@ class Chat:
                 self.say("  Chaser is still on the last task. Answer it, or /stop first.", "warn")
                 return "busy"
         else:
-            body = {"message": message, "reasoner": self.route, **extra}
+            # A person is typing here, which is what a Claude plan is for. The guard reads this, never the model.
+            body = {"message": message, "reasoner": self.route, "job": {"interactive": True}, **extra}
             if self.mode != "ask":
                 body.update(permission_mode=self.mode, set_by=self.decided_by or "local_operator")
             status, value = self.call("POST", "/v1/agent/sessions", body)

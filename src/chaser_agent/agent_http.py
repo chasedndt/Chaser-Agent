@@ -170,7 +170,7 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
         return
     try:
         if route == "/v1/agent/sessions":
-            if set(request) - {"message", "workflow", "reasoner", "title", "withhold_tools", "images", "permission_mode", "set_by", "route_text"}:
+            if set(request) - {"message", "workflow", "reasoner", "title", "withhold_tools", "images", "permission_mode", "set_by", "route_text", "job"}:
                 raise ValueError("Unsupported session fields")
             withheld = request.get("withhold_tools", [])
             if not isinstance(withheld, list) or not all(isinstance(item, str) for item in withheld):
@@ -185,6 +185,7 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
                 permission_mode=_text(request, "permission_mode", required=False) or "ask",
                 set_by=(_text(request, "set_by", required=False) or "local_operator")[:120],
                 route_text=_text(request, "route_text", required=False),
+                job=request.get("job"),
             )
             handler._reply(201, snapshot)
             return
