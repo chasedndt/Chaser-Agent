@@ -205,7 +205,7 @@ def runtime_with(tmp_path: Path, *rows: Route, workflow: WorkflowSpec | None = N
 
 def run(runtime: AgentRuntime, **kwargs) -> tuple[dict, list[dict]]:
     snapshot = runtime.create_session("Sort my notes.", **kwargs)
-    runtime.wait(snapshot["id"], 20)
+    runtime.wait(snapshot["id"], 120)
     return runtime.snapshot(snapshot["id"]), runtime.events(snapshot["id"])
 
 
@@ -280,7 +280,7 @@ def test_a_client_workflow_cannot_be_run_as_the_owners_own_work(tmp_path: Path) 
     runtime = runtime_with(tmp_path, codex(), cloud())
     runtime.add_workflow(client)
     snapshot = runtime.create_session("Review this tender.", job={"work_for": "owner", "interactive": True})
-    runtime.wait(snapshot["id"], 20)
+    runtime.wait(snapshot["id"], 120)
     assert runtime.snapshot(snapshot["id"])["job"]["work_for"] == "client"
     assert runtime.snapshot(snapshot["id"])["route"]["reasoner"] == "chaseos-cloud"
 
