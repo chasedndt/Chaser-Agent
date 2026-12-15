@@ -151,3 +151,5 @@ dialog pre { flex: 1; overflow: auto; padding: 12px; white-space: pre-wrap; font
   .hud[data-tone="live"] .state i { animation: none; }
   .chevron span { transition: none; }
 }
+.about { padding: 8px 12px; font-size: 12px; opacity: 0.85; }
+.about p { margin: 4px 0; }

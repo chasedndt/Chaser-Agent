@@ -8,11 +8,13 @@ never sent to a server, and every data route still requires it.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from chaser_agent import __version__
 from chaser_agent.agent.events import with_io_retry
 from chaser_agent.agent.reasoners import BridgeReasoner
 from chaser_agent.agent.runtime import AgentRuntime, Conflict, NotFound
@@ -26,6 +28,20 @@ CONSOLE_FILES = {
 }
 # Inline styles and blob frames exist only for showing a saved brief in a sandboxed frame.
 CONSOLE_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self'; connect-src 'self'; frame-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+# About: what the HUD's About section shows. Public facts only, so it loads without the token.
+ABOUT = {
+    "product": "Chaser Agent",
+    "version": __version__,
+    "licence": "MIT",
+    "licence_url": "https://github.com/chasedndt/Chaser-Agent/blob/main/LICENSE",
+    "notices_url": "https://github.com/chasedndt/Chaser-Agent/blob/main/THIRD_PARTY_NOTICES.md",
+    "links": [
+        {"label": "Terms", "url": "https://chaseintech.com/terms/"},
+        {"label": "Privacy", "url": "https://chaseintech.com/privacy/"},
+        {"label": "AI and agents", "url": "https://chaseintech.com/ai-and-agents/"},
+    ],
+    "ai_notice": "Answers, drafts and briefs here are written by AI models. Check them before you rely on them.",
+}
 MOTION_FILE = re.compile(r"^/assets/motion/([a-z-]{3,24})\.(png|mp4)$")
 SESSION_ROUTE = re.compile(r"^/v1/agent/sessions/(as-[0-9]{14}-[0-9a-f]{10})(?:/([a-z]+))?(?:/(.+))?$")
 ARTIFACT_TYPES = {
@@ -37,6 +53,9 @@ ARTIFACT_TYPES = {
 def serve_public(handler: Any) -> bool:
     """HUD page and approved motion assets. Returns True when it answered."""
     path = urlsplit(handler.path).path
+    if path == "/console/about.json":
+        handler._send_body(200, json.dumps(ABOUT).encode("utf-8"), "application/json; charset=utf-8", extra_headers={"Referrer-Policy": "no-referrer"})
+        return True
     entry = CONSOLE_FILES.get(path)
     if entry is not None:
         target = CONSOLE_ROOT / entry[0]

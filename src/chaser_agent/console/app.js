@@ -718,3 +718,17 @@
 
   start();
 })();
+
+// About: version, licence, notices and the chaseintech.com legal pages (public, no token needed).
+(() => {
+  const button = document.getElementById('about-button');
+  const box = document.getElementById('about');
+  if (!button || !box) return;
+  button.addEventListener('click', () => {
+    box.hidden = !box.hidden;
+    button.setAttribute('aria-expanded', String(!box.hidden));
+  });
+  fetch('/console/about.json').then((r) => (r.ok ? r.json() : null)).then((about) => {
+    if (about && about.version) document.getElementById('about-version').textContent = `version ${about.version}`;
+  }).catch(() => {});
+})();
