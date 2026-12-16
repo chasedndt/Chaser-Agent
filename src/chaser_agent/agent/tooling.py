@@ -5,9 +5,13 @@ arguments match the schema, target inside the tool's own scope check. Passing al
 five still leaves approval: a tool that needs it pauses the turn until a person
 decides on the exact arguments.
 
-External effects are declarable but cannot be registered here. Sending mail,
-publishing, paying or deploying has no route through this module; the operator
-does those in the product that owns them.
+External effects have one narrow route: a tool that declares `external_effect` can
+be registered only if it needs approval, and the loop never approves one itself.
+Bypass mode and "always allow" do not apply to it, so each call waits for a person's
+yes on its exact arguments. MCP servers' tools that are not marked read-only take
+this route, because Chaser can't see what a server does with a call (see
+docs/05_Runtime_Adapters/MCP-Client.md). Built-in tools still never send mail,
+publish, pay or deploy.
 """
 
 from __future__ import annotations
@@ -24,6 +28,8 @@ from chaser_agent.tools.models import SideEffectClass
 from chaser_agent.tools.registry import ToolDenied
 
 RUNNABLE_SIDE_EFFECTS = frozenset({"read_only", "local_write"})
+# Registrable only with requires_approval=True, and never approved automatically (agent/runtime.py).
+APPROVAL_ONLY_SIDE_EFFECTS = frozenset({"external_effect"})
 _TYPES: dict[str, tuple[type, ...]] = {
     "string": (str,),
     "integer": (int,),
@@ -73,6 +79,9 @@ class AgentTool:
     # core naming them: `label` says what happened ("Read an advert"), `ask_label` asks before it happens.
     label: str = ""
     ask_label: str = ""
+    # Tools that share a budget, such as every tool from one MCP server: together they may run this many times a session.
+    call_group: str = ""
+    max_calls_per_group: int = 0
 
     def catalogue_entry(self) -> dict[str, Any]:
         return {
@@ -81,6 +90,7 @@ class AgentTool:
             "side_effect": self.side_effect_class,
             "needs_human_approval": self.requires_approval,
             "max_calls": self.max_calls_per_session,
+            **({"shared_budget": {"group": self.call_group, "max_calls": self.max_calls_per_group}} if self.call_group and self.max_calls_per_group else {}),
             "args_schema": self.parameters,
         }
 
@@ -138,7 +148,10 @@ class Toolbox:
     _tools: dict[str, AgentTool] = field(default_factory=dict)
 
     def register(self, tool: AgentTool) -> None:
-        if tool.side_effect_class not in RUNNABLE_SIDE_EFFECTS:
+        if tool.side_effect_class in APPROVAL_ONLY_SIDE_EFFECTS:
+            if not tool.requires_approval:
+                raise ValueError(f"{tool.tool_id}: {tool.side_effect_class} tools have no route through the agent loop without approval")
+        elif tool.side_effect_class not in RUNNABLE_SIDE_EFFECTS:
             raise ValueError(f"{tool.tool_id}: {tool.side_effect_class} tools have no route through the agent loop")
         if tool.tool_id in self._tools:
             raise ValueError(f"tool already registered: {tool.tool_id}")
@@ -161,6 +174,10 @@ class Toolbox:
             raise ToolDenied("tool_not_granted", f"{tool_id!r} is not granted to this session")
         if counts.get(tool_id, 0) >= tool.max_calls_per_session:
             raise ToolDenied("call_budget_exceeded", f"{tool_id!r} used its {tool.max_calls_per_session} calls")
+        if tool.call_group and tool.max_calls_per_group:
+            used = sum(counts.get(other.tool_id, 0) for other in self._tools.values() if other.call_group == tool.call_group)
+            if used >= tool.max_calls_per_group:
+                raise ToolDenied("call_budget_exceeded", f"{tool.call_group} used its {tool.max_calls_per_group} calls this session")
         validate_arguments(tool.parameters, args)
         if tool.check is not None:
             tool.check(args)

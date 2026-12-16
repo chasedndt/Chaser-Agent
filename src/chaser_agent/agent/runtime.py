@@ -24,6 +24,7 @@ from typing import Any
 from chaser_agent.agent.context import MAX_CONTEXT_CHARS, build_system_prompt, render_transcript
 from chaser_agent.agent import objective, routes
 from chaser_agent.agent.events import EventLog, utc_now, with_io_retry
+from chaser_agent.agent.guards import Limits, SpendLedger, spend_stop
 from chaser_agent.agent.protocol import AskHuman, Finish, ReplyRejected, ToolAction, parse_reply
 from chaser_agent.agent.reasoners import Reasoner, ReasonerUnavailable
 from chaser_agent.agent.tooling import AgentTool, Toolbox, ToolContext, ToolFailure, args_digest
@@ -37,6 +38,15 @@ MAX_INVALID_REPLIES = 3
 MAX_MESSAGE_CHARS = 20_000
 ACTIVE_STATES = frozenset({"queued", "reasoning", "running_tool"})
 RESUMABLE_STATES = frozenset({"finished", "failed", "cancelled", "budget_stopped", "interrupted"})
+# How much a session may act without asking. "ask" is the default; "plan" runs only read-only tools;
+# "bypass" says yes to every approval itself, and each of those is still written to the receipt as automatic.
+# Neither bypass, "always allow" nor a schedule's standing grant covers an external_effect tool: each of those
+# calls waits for a person.
+PERMISSION_MODES = ("ask", "plan", "bypass")
+IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
+MAX_IMAGES_PER_MESSAGE = 4
+MAX_IMAGE_BYTES = 3 * 1024 * 1024
+IMAGES_SENT_TO_MODEL = 4
 # Which approved 3D motion shows for each state. These illustrate state; they are not evidence of work.
 MOTION_BY_STATE = {
     "queued": "tracking",
@@ -88,6 +98,10 @@ class AgentRuntime:
         self.parent_link: dict[str, str] | None = None
         # Workspace folders a pack's own tools keep records in. workspace_write can't touch them.
         self.read_only_workspace_folders: tuple[str, ...] = ()
+        # Hard limits the service enforces (agent/guards.py); the service sets them from the person's settings.
+        self.limits = Limits()
+        self.spend = SpendLedger(data_dir / "agent" / "spend")
+        self.scheduler: Any = None  # agent/schedules.py, set by the service
         # The owner's preferred route, tried first when a session asks for "auto". A pack may set it; the guard still applies.
         self.default_reasoner: str | None = None
         # Where this service runs. A plan sign-in only answers on the person's own computer, never on a hosted machine.
@@ -99,6 +113,7 @@ class AgentRuntime:
         self._logs: dict[str, EventLog] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._cancels: dict[str, Event] = {}
+        self._active_routes: dict[str, routes.Choice] = {}  # the guarded route each running session is on
         self._status_cache: dict[str, Any] = {"checked_at": None, "routes": []}
         self._status_refreshing = False
         self._load_existing()
@@ -159,10 +174,22 @@ class AgentRuntime:
         title: str | None = None,
         withhold_tools: frozenset[str] = frozenset(),
         start: bool = True,
+        images: list[dict[str, Any]] | None = None,
+        permission_mode: str = "ask",
+        set_by: str = "local_operator",
+        schedule: dict[str, Any] | None = None,
+        delivery: dict[str, Any] | None = None,
+        standing_grant: dict[str, Any] | None = None,
         route_text: str | None = None,
         job: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         message = self._clean_message(message)
+        if permission_mode not in PERMISSION_MODES:
+            raise ValueError(f"permission_mode must be one of {', '.join(PERMISSION_MODES)}")
+        if schedule and permission_mode == "bypass":
+            raise ValueError("A scheduled run never runs in bypass mode")
+        if standing_grant and not schedule:
+            raise ValueError("Only a schedule's run carries a standing grant")
         # A caller that attaches context can route on the person's own words only, so a phrase
         # inside an attached record doesn't pick the workflow.
         workflow = self.workflows.get(workflow_id or "") or self.route_workflow(route_text or message)
@@ -195,6 +222,8 @@ class AgentRuntime:
             "goal": message,
             "grants": grants,
             "transcript": [{"role": "user", "text": message}],
+            "permission_mode": permission_mode,
+            "always_allow": [],
             "turn": 1,
             "steps_used": 0,
             "steps_total": 0,
@@ -209,27 +238,110 @@ class AgentRuntime:
             "plan": [],
             "final_answer": None,
             "error": None,
+            "schedule": dict(schedule) if schedule else None,
+            "delivery": {"platform": str(delivery.get("platform") or ""), "to": str(delivery.get("to") or "")} if delivery else None,
+            "standing_grant": dict(standing_grant) if standing_grant else None,
         }
         with self._lock:
             self._sessions[session_id] = session
             self._logs[session_id] = EventLog(folder / "events.jsonl")
             self._logs[session_id].append(
-                "session_created", workflow=workflow.workflow_id, reasoner=reasoner_id, grants=grants, goal=message, job=job_record,
+                "session_created", workflow=workflow.workflow_id, reasoner=reasoner_id, grants=grants, goal=message,
+                job=job_record, permission_mode=permission_mode, set_by=set_by[:120],
+                **({"schedule": session["schedule"], "delivery": session["delivery"]} if schedule else {}),
             )
+            if standing_grant:
+                self._logs[session_id].append(
+                    "standing_grant", schedule=schedule.get("id"), tools=list(standing_grant.get("tools") or []),
+                    set_by=standing_grant.get("set_by"), set_at=standing_grant.get("set_at"), digest=standing_grant.get("digest"),
+                )
+            if images:
+                session["transcript"][-1]["images"] = self._store_images(session, images)
             self._save(session)
         if start:
             self._start(session_id)
         return self.snapshot(session_id)
 
-    def send_message(self, session_id: str, message: str) -> dict[str, Any]:
+    def _store_images(self, session: dict[str, Any], images: list[dict[str, Any]]) -> list[str]:
+        """Save attached images in the session's inputs folder and note each one, with its hash, in the receipt."""
+        import base64
+
+        if len(images) > MAX_IMAGES_PER_MESSAGE:
+            raise ValueError(f"At most {MAX_IMAGES_PER_MESSAGE} images per message")
+        folder = self._folder(session["id"]) / "inputs"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        saved = []
+        for image in images:
+            kind = str(image.get("media_type") or "")
+            if kind not in IMAGE_TYPES:
+                raise ValueError("Images must be PNG, JPEG, WebP or GIF")
+            try:
+                data = base64.b64decode(str(image.get("data") or ""), validate=True)
+            except ValueError as exc:
+                raise ValueError("An image wasn't valid base64") from exc
+            if not data or len(data) > MAX_IMAGE_BYTES:
+                raise ValueError("Each image must be under 3 MB")
+            digest = hashlib.sha256(data).hexdigest()
+            name = re.sub(r"[^A-Za-z0-9._-]", "_", str(image.get("name") or "image"))[:60]
+            target = folder / f"{digest[:12]}-{Path(name).stem}.{IMAGE_TYPES[kind]}"
+            target.write_bytes(data)
+            relative = target.relative_to(self._folder(session["id"])).as_posix()
+            self._logs[session["id"]].append("image_attached", path=relative, name=name, media_type=kind, bytes=len(data), sha256=digest)
+            saved.append(relative)
+        return saved
+
+    def _session_images(self, session: dict[str, Any]) -> list[Path]:
+        paths = [self._folder(session["id"]) / p for entry in session["transcript"] for p in entry.get("images") or []]
+        return [p for p in paths if p.is_file()][-IMAGES_SENT_TO_MODEL:]
+
+    def expire_approvals(self, now: float | None = None) -> list[str]:
+        """Turn approvals nobody answered within the timeout into a "no", signed as automatic. Returns the sessions."""
+        minutes = self.limits.approval_timeout_minutes
+        if not minutes:
+            return []
+        import datetime as _dt
+
+        now = time.time() if now is None else now
+        expired = []
+        with self._lock:
+            waiting = [(sid, dict(s["pending"])) for sid, s in self._sessions.items()
+                       if s.get("pending") and s["pending"].get("kind") == "approval" and s.get("status") == "awaiting_approval"]
+        for session_id, pending in waiting:
+            try:
+                asked = _dt.datetime.fromisoformat(str(pending.get("at")).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+            if now - asked >= minutes * 60:
+                try:
+                    self.decide(session_id, pending["id"], pending["digest"], "reject", f"automatic (no answer in {minutes} min)")
+                    expired.append(session_id)
+                except (Conflict, NotFound):
+                    continue
+        return expired
+
+    def set_permission_mode(self, session_id: str, mode: str, set_by: str = "local_operator") -> dict[str, Any]:
+        if mode not in PERMISSION_MODES:
+            raise ValueError(f"mode must be one of {', '.join(PERMISSION_MODES)}")
+        with self._lock:
+            session = self._get(session_id)
+            if mode == "bypass" and session.get("schedule"):
+                raise ValueError("A scheduled run never runs in bypass mode")
+            session["permission_mode"] = mode
+            self._logs[session_id].append("permission_mode_changed", mode=mode, set_by=set_by[:120])
+            self._save(session)
+        return self.snapshot(session_id)
+
+    def send_message(self, session_id: str, message: str, *, images: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         message = self._clean_message(message)
         with self._lock:
             session = self._get(session_id)
             if session["status"] not in RESUMABLE_STATES or session["pending"]:
                 raise Conflict("This session is busy or waiting for an answer")
             session["transcript"].append({"role": "user", "text": message})
+            if images:
+                session["transcript"][-1]["images"] = self._store_images(session, images)
             session.update(goal=message, turn=session["turn"] + 1, steps_used=0, active_seconds=0.0, status="queued", final_answer=None, error=None, mood=None,
-                           objective=None, objective_retries=0, objective_best=None)
+                           repeat_counts={}, loop_denials=0, objective=None, objective_retries=0, objective_best=None)
             self._logs[session_id].append("message", text=message, turn=session["turn"])
             self._save(session)
         self._start(session_id)
@@ -252,7 +364,8 @@ class AgentRuntime:
         self._start(session_id)
         return self.snapshot(session_id)
 
-    def decide(self, session_id: str, approval_id: str, digest: str, decision: str, decided_by: str = "local_operator") -> dict[str, Any]:
+    def decide(self, session_id: str, approval_id: str, digest: str, decision: str, decided_by: str = "local_operator",
+               *, remember: bool = False) -> dict[str, Any]:
         if decision not in {"approve", "reject"}:
             raise Conflict("Decision must be approve or reject")
         with self._lock:
@@ -266,6 +379,15 @@ class AgentRuntime:
             self._logs[session_id].append(
                 "approval_decided", approval_id=approval_id, digest=digest, decision=decision, decided_by=decided_by,
             )
+            known = self.toolbox.get(pending["tool"])
+            external = known is not None and known.side_effect_class == "external_effect"
+            if remember and decision == "approve" and external:
+                # Each call that reaches beyond this computer needs its own yes; "always allow" is refused and recorded.
+                self._logs[session_id].append("tool_always_allow_refused", tool=pending["tool"], decided_by=decided_by,
+                                              reason="external_effect tools need a yes on every call")
+            elif remember and decision == "approve" and pending["tool"] not in session.setdefault("always_allow", []):
+                session["always_allow"].append(pending["tool"])
+                self._logs[session_id].append("tool_always_allowed", tool=pending["tool"], decided_by=decided_by)
             self._save(session)
         tool = self.toolbox.get(pending["tool"])
         if decision == "approve" and tool is not None:
@@ -328,12 +450,17 @@ class AgentRuntime:
                 "denied_calls": session["denied_calls"],
                 "tool_failures": session["tool_failures"],
                 "pending": pending,
+                "permission_mode": session.get("permission_mode", "ask"),
+                "always_allow": list(session.get("always_allow", [])),
                 "plan": list(session["plan"]),
                 "final_answer": session["final_answer"],
                 "objective": session.get("objective"),
                 "error": session["error"],
                 "created_at": session["created_at"],
                 "updated_at": session["updated_at"],
+                "schedule": session.get("schedule"),
+                "delivery": session.get("delivery"),
+                "standing_grant": (session.get("standing_grant") or {}).get("tools"),
                 "events": len(self._logs[session_id]),
             }
 
@@ -341,7 +468,8 @@ class AgentRuntime:
         with self._lock:
             rows = sorted(self._sessions.values(), key=lambda row: row["created_at"], reverse=True)[:limit]
             return [
-                {key: row[key] for key in ("id", "title", "status", "workflow_id", "created_at", "updated_at")} | {"motion": self._motion(row)}
+                {key: row[key] for key in ("id", "title", "status", "workflow_id", "created_at", "updated_at")}
+                | {"motion": self._motion(row), "schedule": row.get("schedule"), "delivery": row.get("delivery")}
                 for row in rows
             ]
 
@@ -400,6 +528,11 @@ class AgentRuntime:
                 "motion": "tracking" if active else ("awaiting-approval" if waiting else "dormant"),
                 "parent": self.parent_link,
             }
+
+    def refresh_routes(self) -> None:
+        """Check every route again on the next status read, as after a key is added or removed."""
+        with self._lock:
+            self._status_cache = {**self._status_cache, "checked_at": 0}
 
     def _live_routes(self) -> dict[str, Any]:
         """Other routes are slow to check, so they're cached. The bridge is cheap and changes the moment a program attaches."""
@@ -538,6 +671,7 @@ class AgentRuntime:
             self._finish(session, "failed", error=exc.message)
             return
         reasoner = choice.reasoner
+        self._active_routes[session_id] = choice
         with self._lock:
             session["reasoner_used"] = reasoner.reasoner_id
             session["route"] = choice.as_record()
@@ -557,6 +691,14 @@ class AgentRuntime:
             if session["steps_used"] >= workflow.max_steps or session["active_seconds"] >= workflow.max_seconds:
                 self._finish(session, "budget_stopped", error="This turn used its step or time budget. Send a message to continue it.")
                 return
+            capped = spend_stop(self.limits, self.spend, float(session.get("credits_used") or 0))
+            if capped:
+                self._logs[session_id].append("spend_cap_reached", reason=capped, today=self.spend.today())
+                self._finish(session, "budget_stopped", error=capped)
+                return
+            if session.get("loop_stopped"):
+                self._finish(session, "budget_stopped", error=session.pop("loop_stopped"))
+                return
             # A route whose provider can change while it runs (an owner's model picker) is checked again before every step.
             try:
                 changed = self._recheck_route(session, choice)
@@ -565,6 +707,7 @@ class AgentRuntime:
                 return
             if changed is not None:
                 choice, reasoner = changed, changed.reasoner
+                self._active_routes[session_id] = choice
                 limit = getattr(reasoner, "max_context_chars", MAX_CONTEXT_CHARS) - len(system)
             transcript, elided = render_transcript(
                 session["transcript"], goal=session["goal"], steps_left=workflow.max_steps - session["steps_used"], max_chars=limit,
@@ -581,8 +724,11 @@ class AgentRuntime:
                 "reasoner_request", step=step, route=reasoner.reasoner_id,
                 prompt_sha256=hashlib.sha256((system + transcript).encode("utf-8")).hexdigest(), prompt_chars=len(system) + len(transcript), elided_observations=elided,
             )
+            images = self._session_images(session)
+            extra = {"images": images} if images and getattr(reasoner, "sees_images", False) else {}
+            self.spend.add(calls=1)
             try:
-                reply = reasoner.complete(system, transcript, timeout=REASONER_TIMEOUT_SECONDS, cancel=cancel)
+                reply = reasoner.complete(system, transcript, timeout=REASONER_TIMEOUT_SECONDS, cancel=cancel, **extra)
             except ReasonerUnavailable as exc:
                 if exc.code == "cancelled":
                     self._finish(session, "cancelled")
@@ -593,6 +739,7 @@ class AgentRuntime:
                     return
                 # Not silent: the hand-over and its reason go on the receipt, and the step isn't charged to the budget.
                 choice, reasoner = following, following.reasoner
+                self._active_routes[session_id] = choice
                 limit = getattr(reasoner, "max_context_chars", MAX_CONTEXT_CHARS) - len(system)
                 with self._lock:
                     session["steps_used"] -= 1
@@ -601,9 +748,14 @@ class AgentRuntime:
                     self._logs[session_id].append("route_fallback", step=step, **choice.as_record())
                     self._save(session)
                 continue
+            if reply.credits:
+                self.spend.add(credits=reply.credits)
+                session["credits_used"] = float(session.get("credits_used") or 0) + float(reply.credits)
             _write_text(reasoner_folder / f"{step:04d}.reply.txt", reply.text)
             # Counted before the reply is parsed: one refused for its format still used the route's allowance.
-            cost = routes.reply_cost(choice.route, reply)
+            # A reserve may have answered, so the receipt and the cost follow the route that really did.
+            answered = routes.route_info(reply.answered_by) if getattr(reply, "answered_by", None) is not None else choice.route
+            cost = routes.reply_cost(answered, reply)
             with self._lock:
                 session["cost"] = routes.add_cost(session.get("cost"), cost)
             reply_sha = hashlib.sha256(reply.text.encode("utf-8")).hexdigest()
@@ -617,7 +769,8 @@ class AgentRuntime:
                 continue
             self._logs[session_id].append(
                 "reasoner_reply", step=step, route=reply.route, model=reply.model, seconds=reply.seconds, credits=reply.credits, usage=reply.usage,
-                route_kind=choice.route.kind, provider=choice.route.provider, guard_reason=choice.decision.reason, cost=cost,
+                **({"fallbacks": list(reply.fallbacks)} if getattr(reply, "fallbacks", None) else {}),
+                route_kind=answered.kind, provider=answered.provider, guard_reason=routes.check(choice.job, answered).reason, cost=cost,
                 reply_sha256=reply_sha, thought=parsed.thought, actions=[type(a).__name__ for a in parsed.actions],
             )
             with self._lock:
@@ -674,8 +827,47 @@ class AgentRuntime:
                 self._logs[session_id].append("tool_denied", call_id=call_id, tool=action.tool, reason=denial.reason_code, message=denial.message)
                 self._observe(session, action.tool, call_id, "denied", f"Refused ({denial.reason_code}): {denial.message}. Nothing ran.", record=False)
                 continue
+            limit = self.limits.repeat_limit
+            if limit:
+                seen = session.setdefault("repeat_counts", {})
+                same = f"{tool.tool_id}:{args_digest(tool.tool_id, action.args)}"
+                seen[same] = seen.get(same, 0) + 1
+                if seen[same] > limit:
+                    with self._lock:
+                        session["denied_calls"] += 1
+                        session["loop_denials"] = int(session.get("loop_denials") or 0) + 1
+                    self._logs[session_id].append("tool_denied", call_id=call_id, tool=action.tool, reason="loop_guard",
+                                                  message=f"The same call ran {limit} times this turn")
+                    self._observe(session, action.tool, call_id, "denied",
+                                  f"Refused (loop_guard): this exact call already ran {limit} times this turn. Try something different or finish.", record=False)
+                    if session["loop_denials"] >= 2:
+                        session["loop_stopped"] = (f"Stopped a loop: {tool.tool_id} kept being called with the same arguments. "
+                                                   "Send a message to continue in a different direction.")
+                        return False
+                    continue
+            mode = session.get("permission_mode", "ask")
+            if mode == "plan" and tool.side_effect_class != "read_only":
+                with self._lock:
+                    session["denied_calls"] += 1
+                self._logs[session_id].append("tool_denied", call_id=call_id, tool=action.tool, reason="plan_mode",
+                                              message="Plan mode: only read-only tools run")
+                self._observe(session, action.tool, call_id, "denied",
+                              "Refused (plan_mode): this session may only read and plan. Describe what you would do instead.", record=False)
+                continue
             with self._lock:
                 session["tool_counts"][tool.tool_id] = session["tool_counts"].get(tool.tool_id, 0) + 1
+            granted = self._standing_grant(session, tool.tool_id)
+            auto = mode == "bypass" or tool.tool_id in session.get("always_allow", []) or granted
+            # An external_effect call always waits for a person: bypass, "always allow" and standing grants don't cover it.
+            if tool.requires_approval and auto and tool.side_effect_class != "external_effect":
+                digest = args_digest(tool.tool_id, action.args)
+                approval_id = f"ap-{secrets.token_hex(6)}"
+                policy = granted or ("bypass mode" if mode == "bypass" else "always allowed this session")
+                self._logs[session_id].append("approval_requested", approval_id=approval_id, tool=tool.tool_id, args=action.args, digest=digest, call_id=call_id)
+                self._logs[session_id].append("approval_decided", approval_id=approval_id, digest=digest, decision="approve",
+                                              decided_by=f"automatic ({policy})", automatic=True)
+                self._execute(session, tool, action.args, call_id)
+                continue
             if tool.requires_approval:
                 digest = args_digest(tool.tool_id, action.args)
                 approval_id = f"ap-{secrets.token_hex(6)}"
@@ -693,15 +885,39 @@ class AgentRuntime:
             self._execute(session, tool, action.args, call_id)
         return False
 
+    @staticmethod
+    def _standing_grant(session: dict[str, Any], tool_id: str) -> str | None:
+        """The receipt's wording when a schedule's standing grant covers this tool, else None.
+
+        It covers only the scheduled turn in ask mode: once the person replies and carries the session on, they're
+        there to answer, so approvals ask again.
+        """
+        grant = session.get("standing_grant") or {}
+        if not grant or session.get("turn") != 1 or session.get("permission_mode") != "ask" or tool_id not in (grant.get("tools") or []):
+            return None
+        return f"standing grant, set by {grant.get('set_by')} on {grant.get('set_at')}"
+
     def _verifier_completion(self, session: dict[str, Any]) -> Any:
         """A one-shot model call on the session's own reasoner, for a workflow's claim verifier."""
-        reasoner = self.reasoners.get(session.get("reasoner_used") or "")
+        choice = self._active_routes.get(session["id"])
         cancel = self._cancels.get(session["id"]) or Event()
 
         def complete(system: str, prompt: str) -> str:
-            if reasoner is None:
+            if choice is None:
                 raise RuntimeError("no reasoner for this session")
-            return reasoner.complete(system, prompt, timeout=150, cancel=cancel).text
+            # A model call like any other: the caps apply first, the guard still holds, and what it used is counted.
+            capped = spend_stop(self.limits, self.spend, float(session.get("credits_used") or 0))
+            if capped:
+                raise RuntimeError(capped)
+            self.spend.add(calls=1)
+            reply = choice.reasoner.complete(system, prompt, timeout=150, cancel=cancel)
+            answered = routes.route_info(reply.answered_by) if getattr(reply, "answered_by", None) is not None else choice.route
+            with self._lock:
+                if reply.credits:
+                    self.spend.add(credits=reply.credits)
+                    session["credits_used"] = float(session.get("credits_used") or 0) + float(reply.credits)
+                session["cost"] = routes.add_cost(session.get("cost"), routes.reply_cost(answered, reply))
+            return reply.text
         return complete
 
     def _turn_calls(self, session_id: str) -> list[dict[str, Any]]:

@@ -52,6 +52,10 @@ class ReasonerReply:
     credits: int | None = None
     # Tokens, pricing profile and the model that actually served it, where the route reports them. Metadata only.
     usage: dict[str, Any] | None = None
+    # Routes tried before this one answered, with why each failed: set when a reserve answered.
+    fallbacks: tuple[str, ...] | None = None
+    # The route object that really answered, when it was one of several: the receipt and the cost follow it.
+    answered_by: Any = None
 
 
 class Reasoner(Protocol):
@@ -225,46 +229,105 @@ CLOUD_HARNESS = "chaser"
 CLOUD_RETRY_STATUSES = frozenset({502, 503, 504})
 # A route that is down (12 Nov 2026: chaseos/balanced answered 502 and 503 "the upstream provider failed" while
 # chaseos/auto, fast and deep answered) is no reason to fail the owner's task: the next ChaseOS route is tried, still
-# on ChaseOS Cloud and still in JSON mode. A 402 or a refused key never moves on.
+# on ChaseOS Cloud and still in JSON mode. A 402 or a refused key never moves on. A 409 that every route gives is an
+# account problem, so it then reads as one (see PLAN_PROBLEM).
 CLOUD_FALLBACK_ENV = "CHASEOS_CLOUD_FALLBACK"
 CLOUD_FALLBACK_DEFAULT = ("chaseos/deep", "chaseos/fast")
 CLOUD_MOVE_ON_STATUSES = CLOUD_RETRY_STATUSES | {0, 409, 429, 500}
 
 
-class OpenAICompatibleReasoner:
-    """One chat-completions call to an OpenAI-compatible endpoint, in JSON mode, on a key held only in memory.
+class ChaseOSCloudReasoner:
+    """ChaseOS Cloud: the route meant for unattended work, metered in credits on the owner's own key.
 
     The key is taken out of the environment when the service starts, so tools and other
-    harnesses this service launches never inherit it."""
+    harnesses this service launches never inherit it. A 402 means out of credits: the turn
+    stops and says so, never switching to another provider.
+    """
 
-    reasoner_id = "openai-compatible"
-    label = "OpenAI-compatible endpoint"
-    route_kind = "api_key"
-    provider = "unknown"
+    reasoner_id = "chaseos-cloud"
+    label = "ChaseOS Cloud"
+    route_kind = "cloud"  # its rung on the ladder (agent/routes.py)
+    provider = "chaseos"
     max_context_chars = 120_000
-    completions_path = "/chat/completions"
+    sees_images = True  # OpenAI-style image parts; whether the model reads them depends on the model
 
-    def __init__(self, key: str = "", *, model: str, base_url: str, max_tokens: int = 8000, fallback: tuple[str, ...] = ()) -> None:
+    def __init__(self, key: str = "", *, model: str = "chaseos/balanced", base_url: str = "", max_tokens: int = 8000, key_source: str = "",
+                 fallback: tuple[str, ...] = ()) -> None:
         self._key = key.strip()
+        self.key_source = (key_source or "given") if self._key else "none"
+        self.refused: str | None = None
         self.model = model
         self.fallback = tuple(m for m in fallback if m and m != model)
-        self.base_url = base_url.rstrip("/")
+        self.base_url = (base_url or CLOUD_BASE_URL).rstrip("/")
         self.max_tokens = max_tokens
 
+    @classmethod
+    def from_environment(cls, environ: dict[str, str] | None = None, *, saved: bool | None = None, **kwargs: Any) -> "ChaseOSCloudReasoner":
+        """The key from the environment (a vault injecting it), else the one saved for this Windows account.
+
+        The saved key is read only for the real environment, unless saved=True is passed.
+        """
+        if saved is None:
+            saved = environ is None
+        environ = os.environ if environ is None else environ
+        key = environ.pop(CLOUD_KEY_ENV, "")
+        source = "environment" if key.strip() else ""
+        if not source and saved:
+            from chaser_agent import cloud_key
+
+            key = cloud_key.load()
+            source = "saved" if key else ""
+        base_url = kwargs.pop("base_url", "") or environ.get("CHASEOS_CLOUD_BASE_URL", "")
+        # A different model, e.g. a candidate evaluated against an OpenAI-compatible endpoint.
+        model = kwargs.pop("model", "") or environ.get("CHASEOS_CLOUD_MODEL", "") or "chaseos/balanced"
+        raw = environ.get(CLOUD_FALLBACK_ENV)
+        fallback = tuple(m.strip() for m in raw.split(",") if m.strip()) if raw is not None else CLOUD_FALLBACK_DEFAULT
+        return cls(key, base_url=base_url, model=model, key_source=source, fallback=kwargs.pop("fallback", fallback), **kwargs)
+
+    def set_key(self, key: str, *, source: str = "saved") -> None:
+        """Use a key added or removed in Settings from the next step on. Nothing restarts."""
+        self._key = (key or "").strip()
+        self.key_source = source if self._key else "none"
+        self.refused = None
+
+    REFUSAL_MEMORY_SECONDS = 600.0
+
+    def _refuse(self, code: str, message: str) -> ReasonerUnavailable:
+        """Remember why the key was refused, so status says so instead of 'ready' for a while. A later success,
+        a new key or ten minutes clears it, so topping up the plan doesn't leave the route stuck."""
+        self.refused, self.refused_at = message, time.monotonic()
+        return ReasonerUnavailable(code, message)
+
+    def _refusal(self) -> str | None:
+        if getattr(self, "refused", None) and time.monotonic() - getattr(self, "refused_at", 0.0) < self.REFUSAL_MEMORY_SECONDS:
+            return self.refused
+        return None
+
     def status(self) -> dict[str, Any]:
-        return {"id": self.reasoner_id, "label": self.label, "available": bool(self._key), "model": self.model,
-                "reason": None if self._key else "No key is set for this route."}
+        if self._key and self._refusal():
+            return {"id": self.reasoner_id, "label": self.label, "available": False, "model": self.model, "reason": self._refusal()}
+        return self._base_status()
+
+    def _base_status(self) -> dict[str, Any]:
+        return {
+            "id": self.reasoner_id, "label": self.label, "available": bool(self._key), "model": self.model,
+            "reason": None if self._key else "No ChaseOS Cloud key yet. Add one in Settings, or run: chaser key add",
+        }
+
+    def _endpoint(self) -> str:
+        return f"{self.base_url}/v1/chat/completions"
 
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json", "User-Agent": CLOUD_USER_AGENT}
+        return {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json", "User-Agent": CLOUD_USER_AGENT,
+                "X-ChaseOS-Agent-Harness": CLOUD_HARNESS}
 
     def _post(self, body: bytes, timeout: float) -> tuple[int, dict[str, Any]]:
         import urllib.error
         import urllib.request
 
-        request = urllib.request.Request(f"{self.base_url}{self.completions_path}", data=body, method="POST", headers=self._headers())
+        request = urllib.request.Request(self._endpoint(), data=body, method="POST", headers=self._headers())
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - the owner's chosen endpoint
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - the owner's gateway
                 return response.status, json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             try:
@@ -275,31 +338,25 @@ class OpenAICompatibleReasoner:
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
             return 0, {}
 
-    def _failure(self, status: int, value: dict[str, Any]) -> ReasonerUnavailable:
-        error = value.get("error") if isinstance(value.get("error"), dict) else {}
-        said = error.get("message")
-        if status == 402 or (status == 429 and error.get("code") == "insufficient_quota"):
-            return ReasonerUnavailable("out_of_credits", f"{self.label} has no credit left with {self.provider}.")
-        if status == 429:
-            return ReasonerUnavailable("rate_limited", f"{self.label} is rate limited by {self.provider}.")
-        if status in {401, 403}:
-            return ReasonerUnavailable("not_authorised", f"{self.provider} refused the key (HTTP {status}).")
-        return ReasonerUnavailable("route_error", f"{self.label} did not answer (HTTP {status or 'no connection'})."
-                                   + (f" {str(said)[:200]}" if said else ""))
-
-    def complete(self, system: str, transcript: str, *, timeout: float, cancel: Event) -> ReasonerReply:
-        if not self._key:
-            raise ReasonerUnavailable("not_configured", self.status()["reason"])
+    def complete(self, system: str, transcript: str, *, timeout: float, cancel: Event, images: list[Path] | None = None) -> ReasonerReply:
+        if not self._base_status().get("available"):  # a remembered refusal still lets an explicit try through
+            raise ReasonerUnavailable("not_configured", self._base_status()["reason"])
         started = time.monotonic()
+        content: Any = transcript
+        if images:
+            import base64
+            import mimetypes
 
-        def body_for(model: str) -> bytes:
-            return json.dumps({
-                "model": model, "stream": False, "max_completion_tokens": self.max_tokens,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": transcript}],
-                # Every reply must be one JSON object; without JSON mode the open models broke the format on about a third of steps.
-                "response_format": {"type": "json_object"},
-            }, ensure_ascii=False).encode("utf-8")
-        body = body_for(self.model)
+            content = [{"type": "text", "text": transcript}] + [
+                {"type": "image_url", "image_url": {"url": f"data:{mimetypes.guess_type(p.name)[0] or 'image/png'};base64,"
+                                                           f"{base64.b64encode(p.read_bytes()).decode('ascii')}"}} for p in images]
+        request = {
+            "model": self.model, "stream": False, "max_completion_tokens": self.max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+            # Every reply must be one JSON object; without JSON mode the open models broke the format on about a third of steps.
+            "response_format": {"type": "json_object"},
+        }
+        body = json.dumps(request, ensure_ascii=False).encode("utf-8")
         result: dict[str, Any] = {}
 
         def call() -> None:
@@ -309,11 +366,16 @@ class OpenAICompatibleReasoner:
             if result["reply"][0] in CLOUD_RETRY_STATUSES | {0} and not cancel.is_set() and deadline - time.monotonic() > 5:
                 time.sleep(1)
                 result["reply"] = self._post(body, max(1.0, deadline - time.monotonic()))
-            # Still down: one try on each fallback route, in order.
-            for model in self.fallback:
+            # Still down: one try on each fallback route, in order (ChaseOS Cloud only; other providers have none).
+            for model in getattr(self, "fallback", ()):
                 if result["reply"][0] not in CLOUD_MOVE_ON_STATUSES or cancel.is_set() or deadline - time.monotonic() <= 5:
                     break
-                result["reply"] = self._post(body_for(model), max(1.0, deadline - time.monotonic()))
+                result["reply"] = self._post(json.dumps({**request, "model": model}, ensure_ascii=False).encode("utf-8"),
+                                             max(1.0, deadline - time.monotonic()))
+            # Some providers or models refuse JSON mode outright; ask once more without it. The reply parser still checks the format.
+            if result["reply"][0] == 400 and not cancel.is_set() and deadline - time.monotonic() > 5:
+                plain = {k: v for k, v in request.items() if k != "response_format"}
+                result["reply"] = self._post(json.dumps(plain, ensure_ascii=False).encode("utf-8"), max(1.0, deadline - time.monotonic()))
 
         worker = threading.Thread(target=call, daemon=True)
         worker.start()
@@ -324,8 +386,29 @@ class OpenAICompatibleReasoner:
             if time.monotonic() - started > timeout + 5:
                 raise ReasonerUnavailable("timeout", f"no reply within {int(timeout)} seconds")
         status, value = result["reply"]
+        if status == 400 and images:
+            raise ReasonerUnavailable("no_vision", f"{self.label} ({self.model}) wouldn't take the attached images. Choose a model that reads images: chaser model")
+        if status == 402:
+            raise self._refuse("out_of_credits", f"{self.label} is out of credits. Top up to keep using it.")
+        if status in {401, 403}:
+            raise self._refuse("not_authorised", f"{self.label} refused this machine's key (HTTP {status}).")
+        if status == 409 and self.reasoner_id == "chaseos-cloud" and _about_the_plan(value):
+            # The gateway also answers 409 when an upstream provider fails, so only its own words about the plan count.
+            from chaser_agent.cloud_key import PLAN_PROBLEM
+
+            raise self._refuse("plan", f"{PLAN_PROBLEM} (HTTP 409: {_gateway_said(value)[:160]})")
+        if status == 429 and self.reasoner_id != "chaseos-cloud":
+            # Tell a used-up allowance from a fault, so the ladder knows when to hand the job on.
+            error = value.get("error") if isinstance(value.get("error"), dict) else {}
+            if error.get("code") == "insufficient_quota":
+                raise self._refuse("out_of_credits", f"{self.label} has no credit left with {self.provider}.")
+            raise ReasonerUnavailable("rate_limited", f"{self.label} is rate limited by {self.provider}.")
         if status != 200:
-            raise self._failure(status, value)
+            # Keep the gateway's own explanation (e.g. a 409 plan or allowance conflict) instead of only the number.
+            error = value.get("error") if isinstance(value, dict) else None
+            said = (error.get("message") if isinstance(error, dict) else error if isinstance(error, str) else None) or value.get("message")
+            said = f": {str(said)[:240]}" if said else ""
+            raise ReasonerUnavailable("route_error", f"{self.label} did not answer (HTTP {status or 'no connection'}){said}.")
         try:
             choice = value["choices"][0]["message"]
             text = choice.get("content") or ""
@@ -333,55 +416,174 @@ class OpenAICompatibleReasoner:
             text = ""
         if not isinstance(text, str) or not text.strip():
             raise ReasonerUnavailable("bad_output", f"{self.label} returned no text")
+        self.refused = None
         credits, usage = cloud_usage(value)
         return ReasonerReply(text, self.reasoner_id, str(value.get("model") or self.model), round(time.monotonic() - started, 3), credits, usage)
 
 
-class ChaseOSCloudReasoner(OpenAICompatibleReasoner):
-    """ChaseOS Cloud: the route that never stops, metered in credits on the owner's own key.
+class OpenAICompatibleReasoner(ChaseOSCloudReasoner):
+    """Any provider with an OpenAI-style chat API, chosen in `chaser model`: OpenRouter, OpenAI, Gemini, a local Ollama...
 
-    It takes a job when a plan's allowance runs out or the guard refuses a plan for it.
-    A 402 means out of credits: Cloud is the last rung, so the turn stops and says so.
+    Same loop and same JSON-mode request as ChaseOS Cloud. When its credit or rate limit runs out the ladder may hand
+    the job to a later rung, and the receipt says so. The key leaves the environment at start.
     """
 
-    reasoner_id = "chaseos-cloud"
-    label = "ChaseOS Cloud"
-    route_kind = "cloud"
-    provider = "chaseos"
-    completions_path = "/v1/chat/completions"
-
-    def __init__(self, key: str = "", *, model: str = "chaseos/balanced", base_url: str = "", max_tokens: int = 8000,
-                 fallback: tuple[str, ...] = ()) -> None:
-        super().__init__(key, model=model, base_url=base_url or CLOUD_BASE_URL, max_tokens=max_tokens, fallback=fallback)
+    def __init__(self, provider_id: str, label: str, *, base_url: str, model: str, key: str = "", key_source: str = "",
+                 needs_key: bool = True, max_tokens: int = 8000) -> None:
+        super().__init__(key, model=model, base_url=base_url or "", max_tokens=max_tokens, key_source=key_source)
+        self.base_url = (base_url or "").rstrip("/")
+        self.reasoner_id = self.provider = provider_id
+        self.route_kind = "local" if provider_id in {"ollama", "lmstudio"} and _on_this_computer(self.base_url) else "api_key"
+        self.label = label
+        self.needs_key = needs_key
 
     @classmethod
-    def from_environment(cls, environ: dict[str, str] | None = None, **kwargs: Any) -> "ChaseOSCloudReasoner":
-        environ = os.environ if environ is None else environ
-        key = environ.pop(CLOUD_KEY_ENV, "")
-        base_url = kwargs.pop("base_url", "") or environ.get("CHASEOS_CLOUD_BASE_URL", "")
-        # A different model, e.g. a candidate evaluated against an OpenAI-compatible endpoint.
-        model = kwargs.pop("model", "") or environ.get("CHASEOS_CLOUD_MODEL", "") or "chaseos/balanced"
-        raw = environ.get(CLOUD_FALLBACK_ENV)
-        fallback = tuple(m.strip() for m in raw.split(",") if m.strip()) if raw is not None else CLOUD_FALLBACK_DEFAULT
-        return cls(key, base_url=base_url, model=model, fallback=kwargs.pop("fallback", fallback), **kwargs)
+    def from_settings(cls, settings: dict[str, Any], environ: dict[str, str] | None = None) -> "OpenAICompatibleReasoner":
+        from chaser_agent import model_providers as providers
 
-    def status(self) -> dict[str, Any]:
-        return {
-            "id": self.reasoner_id, "label": self.label, "available": bool(self._key), "model": self.model,
-            "reason": None if self._key else f"No ChaseOS Cloud key on this machine. Start the service with {CLOUD_KEY_ENV} set.",
-        }
+        provider, model, base_url = providers.chosen(settings)
+        environ = os.environ if environ is None else environ
+        key, source = providers.load_key(provider.id, environ)
+        if provider.key_env:
+            environ.pop(provider.key_env, None)
+        return cls(provider.id, provider.label, base_url=base_url, model=model, key=key, key_source=source, needs_key=provider.needs_key)
+
+    def _endpoint(self) -> str:
+        return f"{self.base_url}/chat/completions"
 
     def _headers(self) -> dict[str, str]:
-        return {**super()._headers(), "X-ChaseOS-Agent-Harness": CLOUD_HARNESS}
+        headers = {"Content-Type": "application/json", "User-Agent": CLOUD_USER_AGENT}
+        if self._key:
+            headers["Authorization"] = f"Bearer {self._key}"
+        return headers
 
-    def _failure(self, status: int, value: dict[str, Any]) -> ReasonerUnavailable:
-        if status == 402:
-            return ReasonerUnavailable("out_of_credits", "ChaseOS Cloud is out of credits. Top up to keep using it.")
-        if status in {401, 403}:
-            return ReasonerUnavailable("not_authorised", f"ChaseOS Cloud refused this machine's key (HTTP {status}).")
-        said = value.get("error", {}).get("message") if isinstance(value.get("error"), dict) else None
-        return ReasonerUnavailable("route_error", f"ChaseOS Cloud did not answer (HTTP {status or 'no connection'})."
-                                   + (f" {str(said)[:200]}" if said else ""))
+    def status(self) -> dict[str, Any]:
+        if self._refusal():
+            return {"id": self.reasoner_id, "label": self.label, "available": False, "model": self.model, "reason": self._refusal()}
+        return self._base_status()
+
+    def _base_status(self) -> dict[str, Any]:
+        missing = []
+        if self.needs_key and not self._key:
+            missing.append(f"No {self.label} key yet. Run: chaser model")
+        if not self.base_url:
+            missing.append("No address set for this endpoint. Run: chaser model")
+        if not self.model:
+            missing.append("No model chosen. Run: chaser model")
+        return {"id": self.reasoner_id, "label": self.label, "available": not missing, "model": self.model,
+                "reason": missing[0] if missing else None}
+
+
+def _on_this_computer(base_url: str) -> bool:
+    from urllib.parse import urlsplit
+
+    return (urlsplit(base_url).hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
+MAX_RESERVES = 4
+
+
+class ReserveChain:
+    """The main route, then up to four reserve providers the person listed, tried in order when the one before fails.
+
+    A refused or dead key, an empty balance, a plan refusal, a gateway error, no connection or a timeout moves on;
+    a cancel never does. It's the person's own list, chosen in `chaser model reserve`, so moving on is not a silent
+    switch: the reply records which route answered and why the earlier ones didn't, and the receipt keeps both.
+
+    The policy guard covers every member, not only the main route: `guarded` ties the chain to one job, and a member
+    the guard refuses for that job is passed over, so a personal plan kept as a reserve never takes client work.
+    """
+
+    def __init__(self, main: Any, reserves: list[Any], *, guard: Any = None) -> None:
+        self._guard = guard
+        self.main, self.reserves = main, list(reserves)[:MAX_RESERVES]
+        self.reasoner_id, self.label = main.reasoner_id, main.label
+        members = [main, *self.reserves]
+        self.max_context_chars = min(getattr(r, "max_context_chars", 120_000) for r in members)
+        self.sees_images = any(getattr(r, "sees_images", False) for r in members)
+
+    @property
+    def model(self) -> str | None:
+        return getattr(self.main, "model", None)
+
+    def route_details(self) -> dict[str, str]:
+        """The main route's rung. Each reserve is checked on its own."""
+        from chaser_agent.agent import routes
+
+        route = routes.route_info(self.main)
+        return {"kind": route.kind, "provider": route.provider}
+
+    def guarded(self, guard: Any) -> "ReserveChain":
+        """This chain for one job. `guard` takes a route and returns the policy's decision, asked again at every step."""
+        return ReserveChain(self.main, self.reserves, guard=guard)
+
+    def _refused(self, route: Any) -> Any:
+        decision = self._guard(route) if self._guard else None
+        return decision if decision is not None and not decision.allowed else None
+
+    def status(self) -> dict[str, Any]:
+        state = dict(self.main.status())
+        rows = []
+        for reserve in self.reserves:
+            refused = self._refused(reserve)
+            if refused:
+                rows.append({"label": reserve.label, "model": getattr(reserve, "model", None), "available": False, "reason": refused.explanation})
+                continue
+            try:
+                row = reserve.status()
+            except Exception as exc:  # a reserve that can't even report must not hide the main route
+                row = {"label": reserve.label, "available": False, "reason": type(exc).__name__}
+            rows.append({"label": row.get("label", reserve.label), "model": row.get("model"), "available": bool(row.get("available")),
+                         "reason": row.get("reason")})
+        state["reserves"] = rows
+        if not state.get("available") and any(r["available"] for r in rows):
+            first = next(r for r in rows if r["available"])
+            state.update(available=True, reason=f"{self.main.label}: {state.get('reason')}. Reserve {first['label']} will answer.")
+        return state
+
+    def complete(self, system: str, transcript: str, *, timeout: float, cancel: Event, images: list[Path] | None = None) -> ReasonerReply:
+        tried: list[str] = []
+        last: ReasonerUnavailable | None = None
+        for route in [self.main, *self.reserves]:
+            if cancel.is_set():
+                raise ReasonerUnavailable("cancelled", "the operator cancelled this turn")
+            refused = self._refused(route)
+            if refused:
+                tried.append(f"{route.label}: {refused.explanation}"[:200])
+                last = last or ReasonerUnavailable(refused.reason, refused.explanation)
+                continue
+            try:
+                state = route.status()
+            except Exception:  # noqa: BLE001 - treat as unavailable
+                state = {"available": False, "reason": "couldn't report its state"}
+            if not state.get("available") and route is not self.main:
+                tried.append(f"{route.label}: {state.get('reason') or 'not available'}"[:200])
+                continue
+            extra = {"images": images} if images and getattr(route, "sees_images", False) else {}
+            try:
+                reply = route.complete(system, transcript, timeout=timeout, cancel=cancel, **extra)
+            except ReasonerUnavailable as exc:
+                if exc.code == "cancelled":
+                    raise
+                tried.append(f"{route.label}: {exc.message}"[:200])
+                last = exc
+                continue
+            from dataclasses import replace
+
+            return replace(reply, fallbacks=tuple(tried) or None, answered_by=route)
+        raise ReasonerUnavailable(last.code if last else "no_route", "Every route failed. " + " | ".join(tried))
+
+
+def _gateway_said(value: Any) -> str:
+    error = value.get("error") if isinstance(value, dict) else None
+    said = (error.get("message") or error.get("code")) if isinstance(error, dict) else error if isinstance(error, str) else None
+    return str(said or (value.get("message") if isinstance(value, dict) else "") or "")
+
+
+def _about_the_plan(value: Any) -> bool:
+    error = value.get("error") if isinstance(value, dict) else None
+    words = " ".join(str(x) for x in ((error or {}).values() if isinstance(error, dict) else [error, value.get("message") if isinstance(value, dict) else ""]))
+    return any(w in words.lower() for w in ("plan", "allowance", "entitlement", "quota", "credit", "subscription", "tier"))
 
 
 API_KEY_ENV = "CHASER_API_KEY"
@@ -409,7 +611,7 @@ class ApiKeyReasoner(OpenAICompatibleReasoner):
     route_kind = "api_key"
 
     def __init__(self, key: str = "", *, model: str = "", base_url: str = "", provider: str = "", max_tokens: int = 8000) -> None:
-        super().__init__(key, model=model, base_url=base_url or API_DEFAULT_BASE_URL, max_tokens=max_tokens)
+        super().__init__("own-api-key", "Your own API key", base_url=base_url or API_DEFAULT_BASE_URL, model=model, key=key, max_tokens=max_tokens)
         self.provider = provider or provider_for(self.base_url)
 
     @classmethod
@@ -420,7 +622,7 @@ class ApiKeyReasoner(OpenAICompatibleReasoner):
                    base_url=kwargs.pop("base_url", "") or environ.get(API_BASE_URL_ENV, ""),
                    provider=kwargs.pop("provider", "") or environ.get(API_PROVIDER_ENV, ""), **kwargs)
 
-    def status(self) -> dict[str, Any]:
+    def _base_status(self) -> dict[str, Any]:
         reason = None
         if not self._key:
             reason = f"No API key of your own is set. Start the service with {API_KEY_ENV} (and {API_MODEL_ENV}, {API_BASE_URL_ENV})."
@@ -428,11 +630,6 @@ class ApiKeyReasoner(OpenAICompatibleReasoner):
             reason = f"Name the model for your API key with {API_MODEL_ENV}."
         return {"id": self.reasoner_id, "label": self.label, "available": reason is None, "provider": self.provider,
                 "model": self.model or None, "reason": reason}
-
-    def complete(self, system: str, transcript: str, *, timeout: float, cancel: Event) -> ReasonerReply:
-        if not self.model:
-            raise ReasonerUnavailable("not_configured", self.status()["reason"])
-        return super().complete(system, transcript, timeout=timeout, cancel=cancel)
 
 
 CODEX_EXECUTABLE_ENV = "CHASER_CODEX_EXECUTABLE"
@@ -521,8 +718,11 @@ class CodexPlanReasoner:
 
     @staticmethod
     def _environment() -> dict[str, str]:
+        from chaser_agent.model_providers import CATALOGUE
+
+        hidden = _CODEX_HIDDEN | {p.key_env for p in CATALOGUE if p.key_env}  # no provider's key is Codex's business
         return {key: value for key, value in os.environ.items()
-                if key.upper() not in _CODEX_HIDDEN and key not in _HARNESS_NAMES and not key.startswith(_HARNESS_PREFIXES)}
+                if key.upper() not in hidden and key not in _HARNESS_NAMES and not key.startswith(_HARNESS_PREFIXES)}
 
     def status(self) -> dict[str, Any]:
         if self._status is not None and time.monotonic() - self._status_at < 60:

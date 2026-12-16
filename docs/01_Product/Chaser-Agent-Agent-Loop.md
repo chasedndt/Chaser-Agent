@@ -26,14 +26,14 @@ flowchart TD
 | Part | File | Rule |
 |---|---|---|
 | Reply protocol | `agent/protocol.py` | One JSON object with `thought` and `actions`. An extra field such as `owner_approved` or `executed` refuses the whole reply, so there is nowhere for a claim of authority to land. |
-| Tools | `agent/tooling.py` | Five gates: registered, granted to this session, under budget, arguments match the schema, target in scope. `external_effect` tools cannot be registered. |
+| Tools | `agent/tooling.py` | Five gates: registered, granted to this session, under budget, arguments match the schema, target in scope. `external_effect` tools can be registered only if they need approval, and the loop never approves one itself: bypass mode and "always allow" don't cover them. |
 | Approval | `agent/runtime.py` | A tool that needs a person pauses the turn. The decision must carry the digest of the exact tool and arguments, works once, and comes through the operator's API, which the model has no route to. |
 | Questions | `agent/runtime.py` | The turn ends and saves. The question survives a restart, and the answer resumes from the saved transcript. |
 | Context | `agent/context.py` | Full outputs stay on disk. The model gets a bounded window and `recall_output`. Tool output is fenced as untrusted data. The goal is restated at the end. |
 | Reasoners | `agent/reasoners.py` | Any route that returns text. Installed routes are reused under their own identity. A route that is down stops the turn and says so; there is no silent fallback. |
 | Events | `agent/events.py` | Append-only and hash-chained, so a person or a test can judge the run by what happened, and an edited line is detectable. |
 | Packs | `agent/service.py` | A Python file the operator names at startup can add tools, routes and workflows. Nothing is discovered automatically, and the core imports none of them. |
-| MCP | `integrations/mcp_stdio.py` | A standard-library client. A server's tool list is a menu, not a grant: callers name the tools they expose. |
+| MCP | `integrations/mcp_client.py`, `mcp_servers.py` | A standard-library client for stdio and Streamable HTTP, both protocol eras. A server's tool list is a menu, not a grant: the operator allows tools by name, their definitions are pinned, and tools not marked read-only are `external_effect`. See [MCP client](../05_Runtime_Adapters/MCP-Client.md). |
 
 ## Running it
 

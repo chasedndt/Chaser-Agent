@@ -181,6 +181,12 @@ def _status(reasoner: Any) -> dict[str, Any]:
         return {"available": False, "reason": type(exc).__name__}
 
 
+def for_job(reasoner: Any, job: Job) -> Any:
+    """A route with reserves behind it, tied to this job so the guard covers each reserve too. Any other route as it is."""
+    guarded = getattr(reasoner, "guarded", None)
+    return guarded(lambda member: check(job, route_info(member))) if callable(guarded) else reasoner
+
+
 def choose(reasoners: dict[str, Any], job: Job, *, requested: str = "auto", preferred: str | None = None,
            after_tier: int | None = None, exclude: frozenset[str] = frozenset()) -> Choice:
     """The first route the guard allows and that is ready, in ladder order.
@@ -194,7 +200,7 @@ def choose(reasoners: dict[str, Any], job: Job, *, requested: str = "auto", pref
         decision = check(job, route)
         if not decision.allowed:
             raise NoRoute(decision.reason, decision.explanation, [{"reasoner": route.reasoner_id, "reason": decision.reason}])
-        return Choice(reasoner, route, decision, job)
+        return Choice(for_job(reasoner, job), route, decision, job)
     for reasoner in ladder(reasoners.values(), preferred=preferred if after_tier is None else None):
         route = route_info(reasoner)
         if reasoner.reasoner_id in exclude or (after_tier is not None and route.tier <= after_tier):
@@ -202,7 +208,14 @@ def choose(reasoners: dict[str, Any], job: Job, *, requested: str = "auto", pref
         decision = check(job, route)
         if not decision.allowed:
             passed.append({"reasoner": route.reasoner_id, "kind": route.kind, "reason": decision.reason})
+            # The main route is refused for this job, but a reserve the person listed behind it may still be allowed.
+            for reserve in getattr(reasoner, "reserves", ()):
+                behind = route_info(reserve)
+                allowed = check(job, behind)
+                if allowed.allowed and (after_tier is None or behind.tier > after_tier) and _status(reserve).get("available"):
+                    return Choice(reserve, behind, allowed, job, passed)
             continue
+        reasoner = for_job(reasoner, job)
         state = _status(reasoner)
         if not state.get("available"):
             passed.append({"reasoner": route.reasoner_id, "kind": route.kind, "reason": "not_ready", "detail": str(state.get("reason") or "")[:200]})

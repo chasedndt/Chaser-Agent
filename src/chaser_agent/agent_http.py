@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from chaser_agent import setup_http
 from chaser_agent import __version__
 from chaser_agent.agent.events import with_io_retry
 from chaser_agent.agent.reasoners import BridgeReasoner
@@ -43,6 +44,7 @@ ABOUT = {
     "ai_notice": "Answers, drafts and briefs here are written by AI models. Check them before you rely on them.",
 }
 MOTION_FILE = re.compile(r"^/assets/motion/([a-z-]{3,24})\.(png|mp4)$")
+SCHEDULE_RUN = "/v1/agent/schedules/run"
 SESSION_ROUTE = re.compile(r"^/v1/agent/sessions/(as-[0-9]{14}-[0-9a-f]{10})(?:/([a-z]+))?(?:/(.+))?$")
 ARTIFACT_TYPES = {
     ".html": "text/html; charset=utf-8", ".json": "application/json; charset=utf-8",
@@ -96,10 +98,15 @@ def handle_get(handler: Any) -> None:
     if parts.path == "/v1/agent/sessions":
         handler._reply(200, {"sessions": runtime.list_sessions()})
         return
+    if parts.path == "/v1/agent/schedules":
+        handler._reply(200, _schedules(runtime))
+        return
     if parts.path == "/v1/agent/reasoner/next":
         bridge = runtime.reasoners.get("bridge")
         request = bridge.next_request() if isinstance(bridge, BridgeReasoner) else None
         handler._reply(200, {"request": request})
+        return
+    if parts.path.startswith(setup_http.PREFIX) and setup_http.handle_get(handler, runtime):
         return
     match = SESSION_ROUTE.fullmatch(parts.path)
     if not match:
@@ -129,9 +136,22 @@ def handle_get(handler: Any) -> None:
         handler._error(400, "invalid_input", "The request is invalid")
 
 
+def _schedules(runtime: AgentRuntime) -> dict[str, Any]:
+    """What's scheduled, when each runs next, and the latest runs: for the HUD and scripts."""
+    from chaser_agent.agent.schedules import ScheduleStore
+
+    store = runtime.scheduler.store if runtime.scheduler is not None else ScheduleStore(runtime.data_dir)
+    rows = []
+    for schedule in store.list():
+        upcoming = store.next_run(schedule)
+        rows.append({**{k: schedule.get(k) for k in ("id", "name", "when", "cron", "channel", "permission_mode", "enabled", "created_by")},
+                     "standing_grant": (schedule.get("standing_grant") or {}).get("tools"), "next_run_epoch": upcoming})
+    return {"running": runtime.scheduler is not None, "schedules": rows, "history": store.history(limit=30)}
+
+
 def is_agent_post(path: str) -> bool:
     route = urlsplit(path).path
-    return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply"} or bool(SESSION_ROUTE.fullmatch(route))
+    return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply", SCHEDULE_RUN} or route in setup_http.POSTS or bool(SESSION_ROUTE.fullmatch(route))
 
 
 def _text(request: dict[str, Any], name: str, *, required: bool = True) -> str | None:
@@ -143,14 +163,33 @@ def _text(request: dict[str, Any], name: str, *, required: bool = True) -> str |
     return value
 
 
+def takes_images(path: str) -> bool:
+    """Only creating a session and sending it a message may carry images, so only they get the larger body limit."""
+    route = urlsplit(path).path
+    match = SESSION_ROUTE.fullmatch(route)
+    return route == "/v1/agent/sessions" or bool(match and match.group(2) == "messages" and not match.group(3))
+
+
+def _images(request: dict[str, Any]) -> list[dict[str, Any]] | None:
+    value = request.get("images")
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValueError("images must be a list of {name, media_type, data}")
+    return value
+
+
 def handle_post(handler: Any, request: dict[str, Any]) -> None:
     runtime = _runtime(handler)
     if runtime is None:
         return
     route = urlsplit(handler.path).path
+    if route in setup_http.POSTS:
+        setup_http.handle_post(handler, runtime, request)
+        return
     try:
         if route == "/v1/agent/sessions":
-            if set(request) - {"message", "workflow", "reasoner", "title", "withhold_tools", "route_text", "job"}:
+            if set(request) - {"message", "workflow", "reasoner", "title", "withhold_tools", "images", "permission_mode", "set_by", "route_text", "job"}:
                 raise ValueError("Unsupported session fields")
             withheld = request.get("withhold_tools", [])
             if not isinstance(withheld, list) or not all(isinstance(item, str) for item in withheld):
@@ -161,10 +200,24 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
                 reasoner_id=_text(request, "reasoner", required=False) or "auto",
                 title=_text(request, "title", required=False),
                 withhold_tools=frozenset(withheld),
+                images=_images(request),
+                permission_mode=_text(request, "permission_mode", required=False) or "ask",
+                set_by=(_text(request, "set_by", required=False) or "local_operator")[:120],
                 route_text=_text(request, "route_text", required=False),
                 job=request.get("job"),
             )
             handler._reply(201, snapshot)
+            return
+        if route == SCHEDULE_RUN:
+            if runtime.scheduler is None:
+                handler._error(503, "schedules_off", "Schedules aren't running in this service")
+                return
+            try:
+                row = runtime.scheduler.run_now(_text(request, "id") or "")
+            except KeyError:
+                handler._error(404, "not_found", "No schedule with that id")
+                return
+            handler._reply(202, row)
             return
         if route == "/v1/agent/reasoner/reply":
             bridge = runtime.reasoners.get("bridge")
@@ -182,12 +235,15 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
             return
         session_id, section, _ = match.groups()
         if section == "messages":
-            handler._reply(202, runtime.send_message(session_id, _text(request, "message") or ""))
+            handler._reply(202, runtime.send_message(session_id, _text(request, "message") or "", images=_images(request)))
+        elif section == "mode":
+            handler._reply(202, runtime.set_permission_mode(session_id, _text(request, "mode") or "", (_text(request, "set_by", required=False) or "local_operator")[:120]))
         elif section == "answers":
             handler._reply(202, runtime.answer(session_id, _text(request, "question_id") or "", _text(request, "answer") or ""))
         elif section == "approvals":
             decided_by = (_text(request, "decided_by", required=False) or "local_operator")[:120]
-            handler._reply(202, runtime.decide(session_id, _text(request, "approval_id") or "", _text(request, "digest") or "", _text(request, "decision") or "", decided_by))
+            handler._reply(202, runtime.decide(session_id, _text(request, "approval_id") or "", _text(request, "digest") or "", _text(request, "decision") or "", decided_by,
+                                               remember=request.get("remember") is True))
         elif section == "cancel":
             handler._reply(202, runtime.cancel(session_id))
         else:
