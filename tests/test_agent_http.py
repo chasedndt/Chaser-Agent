@@ -168,3 +168,19 @@ def test_artifact_paths_cannot_escape_the_workspace(served) -> None:
     assert status == 404
     status, _, _ = _request(server, "GET", f"/v1/agent/sessions/{session['id']}/artifacts/../session.json", token)
     assert status == 404
+
+
+def test_about_shows_version_licence_notices_and_legal_pages(served) -> None:
+    from chaser_agent import __version__
+
+    server, _, _ = served
+    status, body, _ = _request(server, "GET", "/console/about.json")
+    assert status == 200
+    about = json.loads(body)
+    assert about["version"] == __version__ and about["licence"] == "MIT"
+    urls = {link["url"] for link in about["links"]}
+    assert urls == {"https://chaseintech.com/terms/", "https://chaseintech.com/privacy/", "https://chaseintech.com/ai-and-agents/"}
+    assert about["notices_url"].endswith("THIRD_PARTY_NOTICES.md")
+    _, page, _ = _request(server, "GET", "/")
+    for needle in (b'id="about"', b"chaseintech.com/terms/", b"chaseintech.com/privacy/", b"chaseintech.com/ai-and-agents/", b"THIRD_PARTY_NOTICES.md", b"written by AI models"):
+        assert needle in page
