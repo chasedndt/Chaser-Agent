@@ -9,6 +9,7 @@ from threading import Event
 
 import pytest
 
+from chaser_agent import key_sender
 from chaser_agent.agent.reasoners import CLOUD_KEY_ENV, ChaseOSCloudReasoner, ReasonerUnavailable
 from chaser_agent.agent.service import build_runtime
 
@@ -50,11 +51,12 @@ def answer(text: str) -> tuple[int, dict]:
 
 
 @pytest.fixture
-def gateway_factory():
+def gateway_factory(monkeypatch: pytest.MonkeyPatch):
     made: list[Gateway] = []
 
     def make(*answers: tuple[int, dict]) -> Gateway:
         made.append(Gateway(list(answers)))
+        monkeypatch.setattr(key_sender, "CLOUD", made[-1].url)  # no setting can name another address
         return made[-1]
 
     yield make
@@ -64,7 +66,7 @@ def gateway_factory():
 
 def test_sends_system_and_transcript_with_the_key_and_a_named_client(gateway_factory) -> None:
     gateway = gateway_factory(answer('{"thought": "ok", "actions": []}'))
-    reasoner = ChaseOSCloudReasoner("test-key", base_url=gateway.url)
+    reasoner = ChaseOSCloudReasoner("test-key")
     reply = reasoner.complete("RULES", "TRANSCRIPT", timeout=10, cancel=Event())
     sent = gateway.requests[0]
     assert sent["path"] == "/v1/chat/completions"
@@ -81,23 +83,23 @@ def test_sends_system_and_transcript_with_the_key_and_a_named_client(gateway_fac
 
 def test_retries_one_gateway_error_and_never_more(gateway_factory) -> None:
     gateway = gateway_factory((502, {}), answer("second time"))
-    assert ChaseOSCloudReasoner("k", base_url=gateway.url).complete("s", "t", timeout=20, cancel=Event()).text == "second time"
+    assert ChaseOSCloudReasoner("k").complete("s", "t", timeout=20, cancel=Event()).text == "second time"
     gateway = gateway_factory((503, {}), (503, {}), answer("never reached"))
     with pytest.raises(ReasonerUnavailable) as caught:
-        ChaseOSCloudReasoner("k", base_url=gateway.url).complete("s", "t", timeout=20, cancel=Event())
+        ChaseOSCloudReasoner("k").complete("s", "t", timeout=20, cancel=Event())
     assert caught.value.code == "route_error" and len(gateway.requests) == 2
 
 
 def test_out_of_credits_stops_the_turn_without_retrying(gateway_factory) -> None:
     gateway = gateway_factory((402, {"error": {"available": 0}}))
     with pytest.raises(ReasonerUnavailable) as caught:
-        ChaseOSCloudReasoner("k", base_url=gateway.url).complete("s", "t", timeout=10, cancel=Event())
+        ChaseOSCloudReasoner("k").complete("s", "t", timeout=10, cancel=Event())
     assert caught.value.code == "out_of_credits" and len(gateway.requests) == 1
 
 
 def test_a_refused_key_and_an_empty_reply_say_so(gateway_factory) -> None:
     gateway = gateway_factory((401, {}), answer("   "))
-    reasoner = ChaseOSCloudReasoner("k", base_url=gateway.url)
+    reasoner = ChaseOSCloudReasoner("k")
     with pytest.raises(ReasonerUnavailable) as refused:
         reasoner.complete("s", "t", timeout=10, cancel=Event())
     with pytest.raises(ReasonerUnavailable) as empty:
@@ -135,7 +137,7 @@ def test_cloud_is_the_first_route_auto_tries_for_client_work(tmp_path, monkeypat
 
 def test_a_reply_without_usage_fields_records_none_rather_than_guessing(gateway_factory) -> None:
     gateway = gateway_factory((200, {"choices": [{"message": {"content": "plain"}}]}))
-    reply = ChaseOSCloudReasoner("k", base_url=gateway.url).complete("s", "t", timeout=10, cancel=Event())
+    reply = ChaseOSCloudReasoner("k").complete("s", "t", timeout=10, cancel=Event())
     assert reply.credits is None and reply.usage is None
 
 
@@ -149,7 +151,7 @@ def test_a_route_that_is_down_moves_on_to_the_next_chaseos_route(gateway_factory
     # 12 Nov 2026: chaseos/balanced answered 502 and 503 while chaseos/deep and fast answered.
     down = {"error": {"code": "provider_temporarily_unavailable", "message": "The upstream provider failed. You were not charged."}}
     gateway = gateway_factory((503, down), (502, {}), answer('{"thought": "ok", "actions": []}'))
-    reasoner = ChaseOSCloudReasoner("k", base_url=gateway.url, fallback=("chaseos/deep", "chaseos/fast"))
+    reasoner = ChaseOSCloudReasoner("k", fallback=("chaseos/deep", "chaseos/fast"))
     reply = reasoner.complete("s", "t", timeout=20, cancel=Event())
     assert reply.text.startswith("{")
     assert [r["body"]["model"] for r in gateway.requests] == ["chaseos/balanced", "chaseos/balanced", "chaseos/deep"]
@@ -160,7 +162,7 @@ def test_every_route_down_says_what_the_gateway_said(gateway_factory) -> None:
     down = {"error": {"message": "The upstream provider failed. You were not charged."}}
     gateway = gateway_factory((409, down), (409, down), (409, down))
     with pytest.raises(ReasonerUnavailable) as caught:
-        ChaseOSCloudReasoner("k", base_url=gateway.url, fallback=("chaseos/deep", "chaseos/fast")).complete("s", "t", timeout=20, cancel=Event())
+        ChaseOSCloudReasoner("k", fallback=("chaseos/deep", "chaseos/fast")).complete("s", "t", timeout=20, cancel=Event())
     assert caught.value.code == "route_error" and "HTTP 409" in str(caught.value) and "You were not charged" in str(caught.value)
     assert [r["body"]["model"] for r in gateway.requests] == ["chaseos/balanced", "chaseos/deep", "chaseos/fast"]
 
@@ -168,7 +170,7 @@ def test_every_route_down_says_what_the_gateway_said(gateway_factory) -> None:
 def test_out_of_credits_never_moves_to_another_route(gateway_factory) -> None:
     gateway = gateway_factory((402, {"error": {"available": 0}}))
     with pytest.raises(ReasonerUnavailable) as caught:
-        ChaseOSCloudReasoner("k", base_url=gateway.url, fallback=("chaseos/deep",)).complete("s", "t", timeout=10, cancel=Event())
+        ChaseOSCloudReasoner("k", fallback=("chaseos/deep",)).complete("s", "t", timeout=10, cancel=Event())
     assert caught.value.code == "out_of_credits" and len(gateway.requests) == 1
 
 

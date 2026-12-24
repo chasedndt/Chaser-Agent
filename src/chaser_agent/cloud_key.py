@@ -101,17 +101,20 @@ PLAN_PROBLEM = ("ChaseOS Cloud recognised the key, but its plan or allowance doe
                 "Check the plan and credits at chaseos.ai/account, or add a different key: chaser key add")
 
 
-def check(key: str, *, base_url: str = "", timeout: float = 15) -> dict[str, Any]:
+def check(key: str, *, timeout: float = 15) -> dict[str, Any]:
     """Ask ChaseOS Cloud for this key's balance. Free: it reads the account, it runs no model."""
     import urllib.error
     import urllib.request
 
-    from chaser_agent.agent.reasoners import CLOUD_BASE_URL, CLOUD_USER_AGENT
+    from chaser_agent import key_sender
+    from chaser_agent.agent.reasoners import CLOUD_USER_AGENT
 
-    base = (base_url or os.environ.get("CHASEOS_CLOUD_BASE_URL") or CLOUD_BASE_URL).rstrip("/")
-    request = urllib.request.Request(f"{base}/v1/usage", headers={"Authorization": f"Bearer {key}", "User-Agent": CLOUD_USER_AGENT})
+    blocked = key_sender.cloud_blocked()
+    if blocked:
+        return {"ok": False, "reason": blocked}
+    request = urllib.request.Request(f"{key_sender.CLOUD}/v1/usage", headers={"Authorization": f"Bearer {key}", "User-Agent": CLOUD_USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - the owner's gateway
+        with key_sender.send(request, cloud=True, timeout=timeout) as response:
             value = json.loads(response.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as exc:
         if exc.code in {401, 403}:
