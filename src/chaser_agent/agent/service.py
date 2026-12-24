@@ -118,8 +118,8 @@ def _reserve(entry: dict, cloud: ChaseOSCloudReasoner, claude: ClaudeCliReasoner
     if provider is None or provider.kind == "bridge":
         return None
     if provider.kind == "chaseos":
-        return ChaseOSCloudReasoner(cloud._key, model=entry.get("model") or provider.model, base_url=cloud.base_url,
-                                    key_source=cloud.key_source, fallback=cloud.fallback)
+        return ChaseOSCloudReasoner(cloud._key, model=entry.get("model") or provider.model,
+                                    key_source=cloud.key_source, fallback=cloud.fallback, blocked=cloud.blocked)
     if provider.kind == "claude-cli":
         return claude
     return OpenAICompatibleReasoner.from_settings({"provider": provider.id, "model": entry.get("model") or "", "base_url": entry.get("base_url") or ""})

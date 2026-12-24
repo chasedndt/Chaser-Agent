@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from chaser_agent import (channels, chaser_home, chaser_work, cloud_key, gateway_service, model_providers as providers, setup_checks, shortcuts, terminal_art, terminal_theme,
+from chaser_agent import (channels, chaser_home, chaser_work, cloud_key, gateway_service, key_sender, model_providers as providers, setup_checks, shortcuts, terminal_art, terminal_theme,
                           terminal_ui)
 from chaser_agent.attention import asked_for
 
@@ -408,6 +408,10 @@ def set_up_provider(provider: Any, settings: dict[str, Any], current_model: str 
             except (EOFError, KeyboardInterrupt):
                 print()
                 return None
+    wrong = key_sender.why_not(base_url) if key else ""
+    if wrong:
+        print(f"  {paint('✗', 'fail')} {wrong}. Nothing was saved.")
+        return None
     print(f"  Checking with {provider.label}…")
     status, ids = providers.list_models(base_url, key)
     if status in {401, 403}:

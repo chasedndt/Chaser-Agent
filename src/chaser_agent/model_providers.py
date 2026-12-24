@@ -152,11 +152,14 @@ def list_models(base_url: str, key: str = "", *, timeout: float = 10.0) -> tuple
     import urllib.error
     import urllib.request
 
+    from chaser_agent import key_sender
+
     headers = {"User-Agent": "ChaserAgent/1"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     try:
-        with urllib.request.urlopen(urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=headers), timeout=timeout) as reply:  # noqa: S310
+        request = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=headers)
+        with key_sender.send(request, timeout=timeout) if key else urllib.request.urlopen(request, timeout=timeout) as reply:  # noqa: S310
             value = json.loads(reply.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return exc.code, []

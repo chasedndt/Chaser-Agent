@@ -15,6 +15,7 @@ from threading import Event
 
 import pytest
 
+from chaser_agent import key_sender
 from chaser_agent.agent import AgentRuntime, Toolbox, WorkflowSpec
 from chaser_agent.agent import routes
 from chaser_agent.agent.reasoners import (
@@ -425,8 +426,9 @@ def test_an_own_key_is_taken_out_of_the_environment_and_needs_a_model() -> None:
 def test_plan_limit_to_cloud_sends_cloud_only_the_task_and_keeps_secrets_off_the_receipt(tmp_path: Path, gateways, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FAKE_CODEX_MODE", "limit")
     gateway = gateways(ok(credits=4))
+    monkeypatch.setattr(key_sender, "CLOUD", gateway.url)
     plan = CodexPlanReasoner(command=FAKE_CODEX)
-    runtime = runtime_with(tmp_path, plan, ChaseOSCloudReasoner("cloud-key", base_url=gateway.url, fallback=()))
+    runtime = runtime_with(tmp_path, plan, ChaseOSCloudReasoner("cloud-key", fallback=()))
     snapshot, events = run(runtime)
     assert snapshot["status"] == "finished" and snapshot["route"]["fallback_from"]["code"] == "plan_limit"
     sent = gateway.requests[0]
@@ -448,7 +450,7 @@ def service(tmp_path: Path, gateways, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("chaser_agent.agent_cli.read_private_control_token", lambda folder: (Path(folder) / "control-token").read_text(encoding="ascii").strip())
     gateway = gateways(ok(credits=3), ok(credits=3))
     monkeypatch.setenv(CLOUD_KEY_ENV, "cloud-key")
-    monkeypatch.setenv("CHASEOS_CLOUD_BASE_URL", gateway.url)
+    monkeypatch.setattr(key_sender, "CLOUD", gateway.url)
     monkeypatch.setenv("CHASEOS_CLOUD_FALLBACK", "")
     monkeypatch.delenv(API_KEY_ENV, raising=False)
     runtime = build_runtime(tmp_path)

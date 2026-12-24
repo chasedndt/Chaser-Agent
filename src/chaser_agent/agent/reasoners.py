@@ -26,6 +26,8 @@ from pathlib import Path
 from threading import Event
 from typing import Any, Protocol
 
+from chaser_agent import key_sender
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BRIDGE_LEASE_SECONDS = 240.0
 # A nested CLI must not inherit a parent harness's session plumbing.
@@ -221,7 +223,6 @@ class HermesTextReasoner:
 
 
 CLOUD_KEY_ENV = "CHASEOS_CLOUD_KEY"
-CLOUD_BASE_URL = "https://chaseos.ai/api/cloud"
 # Cloudflare in front of the gateway refuses Python's default user agent with a 403 that looks like a bad key.
 CLOUD_USER_AGENT = "ChaserAgent/1 (+https://chaseos.ai)"
 # Names this caller so the gateway can price and report it as an agent harness, not a chat window.
@@ -251,14 +252,15 @@ class ChaseOSCloudReasoner:
     max_context_chars = 120_000
     sees_images = True  # OpenAI-style image parts; whether the model reads them depends on the model
 
-    def __init__(self, key: str = "", *, model: str = "chaseos/balanced", base_url: str = "", max_tokens: int = 8000, key_source: str = "",
-                 fallback: tuple[str, ...] = ()) -> None:
+    def __init__(self, key: str = "", *, model: str = "chaseos/balanced", max_tokens: int = 8000, key_source: str = "",
+                 fallback: tuple[str, ...] = (), blocked: str = "") -> None:
         self._key = key.strip()
         self.key_source = (key_source or "given") if self._key else "none"
         self.refused: str | None = None
         self.model = model
         self.fallback = tuple(m for m in fallback if m and m != model)
-        self.base_url = (base_url or CLOUD_BASE_URL).rstrip("/")
+        self.base_url = key_sender.CLOUD  # the key's one address; no setting changes it
+        self.blocked = blocked  # why the key stays on this computer, or ''
         self.max_tokens = max_tokens
 
     @classmethod
@@ -277,12 +279,11 @@ class ChaseOSCloudReasoner:
 
             key = cloud_key.load()
             source = "saved" if key else ""
-        base_url = kwargs.pop("base_url", "") or environ.get("CHASEOS_CLOUD_BASE_URL", "")
-        # A different model, e.g. a candidate evaluated against an OpenAI-compatible endpoint.
         model = kwargs.pop("model", "") or environ.get("CHASEOS_CLOUD_MODEL", "") or "chaseos/balanced"
         raw = environ.get(CLOUD_FALLBACK_ENV)
         fallback = tuple(m.strip() for m in raw.split(",") if m.strip()) if raw is not None else CLOUD_FALLBACK_DEFAULT
-        return cls(key, base_url=base_url, model=model, key_source=source, fallback=kwargs.pop("fallback", fallback), **kwargs)
+        return cls(key, model=model, key_source=source, fallback=kwargs.pop("fallback", fallback),
+                   blocked=key_sender.cloud_blocked(environ), **kwargs)
 
     def set_key(self, key: str, *, source: str = "saved") -> None:
         """Use a key added or removed in Settings from the next step on. Nothing restarts."""
@@ -310,8 +311,8 @@ class ChaseOSCloudReasoner:
 
     def _base_status(self) -> dict[str, Any]:
         return {
-            "id": self.reasoner_id, "label": self.label, "available": bool(self._key), "model": self.model,
-            "reason": None if self._key else "No ChaseOS Cloud key yet. Add one in Settings, or run: chaser key add",
+            "id": self.reasoner_id, "label": self.label, "available": bool(self._key) and not self.blocked, "model": self.model,
+            "reason": "No ChaseOS Cloud key yet. Add one in Settings, or run: chaser key add" if not self._key else self.blocked or None,
         }
 
     def _endpoint(self) -> str:
@@ -321,13 +322,16 @@ class ChaseOSCloudReasoner:
         return {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json", "User-Agent": CLOUD_USER_AGENT,
                 "X-ChaseOS-Agent-Harness": CLOUD_HARNESS}
 
+    def _open(self, request: Any, timeout: float) -> Any:
+        return key_sender.send(request, cloud=True, timeout=timeout)
+
     def _post(self, body: bytes, timeout: float) -> tuple[int, dict[str, Any]]:
         import urllib.error
         import urllib.request
 
         request = urllib.request.Request(self._endpoint(), data=body, method="POST", headers=self._headers())
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - the owner's gateway
+            with self._open(request, timeout) as response:
                 return response.status, json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             try:
@@ -403,6 +407,8 @@ class ChaseOSCloudReasoner:
             if error.get("code") == "insufficient_quota":
                 raise self._refuse("out_of_credits", f"{self.label} has no credit left with {self.provider}.")
             raise ReasonerUnavailable("rate_limited", f"{self.label} is rate limited by {self.provider}.")
+        if 300 <= status < 400:
+            raise ReasonerUnavailable("route_error", f"{self.label} sent Chaser on to another address, which it doesn't follow (HTTP {status}). Check the address.")
         if status != 200:
             # Keep the gateway's own explanation (e.g. a 409 plan or allowance conflict) instead of only the number.
             error = value.get("error") if isinstance(value, dict) else None
@@ -430,7 +436,7 @@ class OpenAICompatibleReasoner(ChaseOSCloudReasoner):
 
     def __init__(self, provider_id: str, label: str, *, base_url: str, model: str, key: str = "", key_source: str = "",
                  needs_key: bool = True, max_tokens: int = 8000) -> None:
-        super().__init__(key, model=model, base_url=base_url or "", max_tokens=max_tokens, key_source=key_source)
+        super().__init__(key, model=model, max_tokens=max_tokens, key_source=key_source)
         self.base_url = (base_url or "").rstrip("/")
         self.reasoner_id = self.provider = provider_id
         self.route_kind = "local" if provider_id in {"ollama", "lmstudio"} and _on_this_computer(self.base_url) else "api_key"
@@ -457,6 +463,13 @@ class OpenAICompatibleReasoner(ChaseOSCloudReasoner):
             headers["Authorization"] = f"Bearer {self._key}"
         return headers
 
+    def _open(self, request: Any, timeout: float) -> Any:
+        import urllib.request
+
+        if self._key:  # the ChaseOS Cloud key keeps its one address, also when it is chosen as a general provider
+            return key_sender.send(request, cloud=self.reasoner_id == "chaseos-cloud", timeout=timeout)
+        return urllib.request.urlopen(request, timeout=timeout)  # noqa: S310 - no key in it
+
     def status(self) -> dict[str, Any]:
         if self._refusal():
             return {"id": self.reasoner_id, "label": self.label, "available": False, "model": self.model, "reason": self._refusal()}
@@ -468,6 +481,8 @@ class OpenAICompatibleReasoner(ChaseOSCloudReasoner):
             missing.append(f"No {self.label} key yet. Run: chaser model")
         if not self.base_url:
             missing.append("No address set for this endpoint. Run: chaser model")
+        elif self._key and key_sender.why_not(self.base_url):
+            missing.append(f"{key_sender.why_not(self.base_url)}. Change it with: chaser model")
         if not self.model:
             missing.append("No model chosen. Run: chaser model")
         return {"id": self.reasoner_id, "label": self.label, "available": not missing, "model": self.model,
@@ -628,6 +643,8 @@ class ApiKeyReasoner(OpenAICompatibleReasoner):
             reason = f"No API key of your own is set. Start the service with {API_KEY_ENV} (and {API_MODEL_ENV}, {API_BASE_URL_ENV})."
         elif not self.model:
             reason = f"Name the model for your API key with {API_MODEL_ENV}."
+        elif key_sender.why_not(self.base_url):
+            reason = f"{key_sender.why_not(self.base_url)}. Change {API_BASE_URL_ENV}."
         return {"id": self.reasoner_id, "label": self.label, "available": reason is None, "provider": self.provider,
                 "model": self.model or None, "reason": reason}
 

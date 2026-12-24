@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from chaser_agent import chaser_cli, chaser_home, cloud_key, setup_checks, shortcuts
+from chaser_agent import chaser_cli, chaser_home, cloud_key, key_sender, setup_checks, shortcuts
 from chaser_agent.agent import AgentRuntime, Toolbox, WorkflowSpec
 from chaser_agent.agent.reasoners import ChaseOSCloudReasoner, ScriptedReasoner
 from chaser_agent.local_http import create_server, load_or_create_token
@@ -76,11 +76,13 @@ def usage_server():
     server.server_close()
 
 
-def test_checking_a_key_reads_the_balance_and_names_a_refusal(usage_server) -> None:
-    assert cloud_key.check(FAKE_KEY, base_url=usage_server) == {"ok": True, "credits": 65477, "plan": "pay-as-you-go"}
-    refused = cloud_key.check("wrong-key-123456", base_url=usage_server)
+def test_checking_a_key_reads_the_balance_and_names_a_refusal(usage_server, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(key_sender, "CLOUD", usage_server)
+    assert cloud_key.check(FAKE_KEY) == {"ok": True, "credits": 65477, "plan": "pay-as-you-go"}
+    refused = cloud_key.check("wrong-key-123456")
     assert refused["ok"] is False and refused["refused"] is True
-    unreachable = cloud_key.check(FAKE_KEY, base_url="http://127.0.0.1:9", timeout=2)
+    monkeypatch.setattr(key_sender, "CLOUD", "http://127.0.0.1:9")
+    unreachable = cloud_key.check(FAKE_KEY, timeout=2)
     assert unreachable["ok"] is False and not unreachable.get("refused")
 
 
