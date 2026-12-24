@@ -112,6 +112,28 @@ class SQLiteMemoryStore:
                 )
         return transitioned
 
+    def revise(self, memory: MemoryRecord) -> None:
+        """Save a person's own wording of a memory as its next version. Only a named person's review is accepted."""
+        if memory.status != "reviewed" or not memory.reviewer_id:
+            raise ValueError("a revision is a person's review")
+        with self._connect() as connection:
+            row = connection.execute("SELECT MAX(version) AS version FROM memory_versions WHERE memory_id = ?", (memory.memory_id,)).fetchone()
+            if row["version"] is None:
+                raise ValueError(f"memory not found: {memory.memory_id}")
+            self._insert_version(connection, memory, int(row["version"]) + 1)
+
+    def delete(self, memory_id: str) -> int:
+        """Remove every version of a memory and its feedback for good, at a person's request. Returns how many versions went."""
+        connection = sqlite3.connect(self.database_path)
+        try:
+            connection.execute("PRAGMA secure_delete = ON")  # the words are overwritten, not only unlinked
+            with connection:
+                gone = connection.execute("DELETE FROM memory_versions WHERE memory_id = ?", (memory_id,)).rowcount
+                connection.execute("DELETE FROM memory_feedback WHERE memory_id = ?", (memory_id,))
+        finally:
+            connection.close()
+        return gone
+
     def retrieve(
         self, query: str = "", *, scope: str | None = None, memory_type: str | None = None,
         tags: tuple[str, ...] = (), statuses: tuple[MemoryStatus, ...] = ("promoted",), limit: int = 20,

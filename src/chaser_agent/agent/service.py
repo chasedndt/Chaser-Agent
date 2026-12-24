@@ -25,14 +25,28 @@ BASE_GRANTS = frozenset({"recall_output", "workspace_write", "workspace_read", "
 GENERAL = WorkflowSpec(
     workflow_id="general",
     title="General",
-    instructions="Help the operator with what they ask, using the tools you have. If you have no tool that can do it, say so plainly and say what would be needed.",
+    instructions=(
+        "Help the operator with what they ask, using the tools you have. If you have no tool that can do it, say so plainly and say what would be needed. "
+        "When they tell you something lasting about themselves, a project or how they like things done, suggest it once with memory_propose; they decide."
+    ),
     grants=BASE_GRANTS,
     max_steps=24,
+)
+TIDY = WorkflowSpec(
+    workflow_id="tidy-memory",
+    title="Tidy memory",
+    instructions=(
+        "Read every kept memory with memory_search (an empty query and limit 200). Then call memory_organise once. Group what belongs together under short, plain topic titles a person would choose, "
+        "and write each topic's summary so someone could read it alone. Merge only memories that say the same thing. Call one outdated only when another memory shows it is. "
+        "Finish by saying in a sentence what you'd change. The operator applies it, not you."
+    ),
+    grants=frozenset({"recall_output", "memory_search", "memory_organise"}),
+    max_steps=8,
 )
 
 
 def general_workflow(extra_grants: list[str] | tuple[str, ...] = ()) -> WorkflowSpec:
-    """The general workflow, granted the MCP tools the operator allowed. Packs' own workflows don't get them."""
+    """The general workflow, granted the browser and the MCP tools the operator allowed. Packs' own workflows don't get them."""
     if not extra_grants:
         return GENERAL
     return WorkflowSpec(workflow_id=GENERAL.workflow_id, title=GENERAL.title, instructions=GENERAL.instructions,
@@ -137,21 +151,28 @@ def _start_scheduler(runtime: AgentRuntime, every: float = 20.0) -> None:
 
 def build_runtime(data_dir: Path, *, packs: tuple[Path, ...] = (), claude_model: str = "sonnet") -> AgentRuntime:
     toolbox = Toolbox()
-    register_builtin_tools(toolbox, memory_database=data_dir / "agent" / "memory.db")
+    memory = register_builtin_tools(toolbox, memory_database=data_dir / "agent" / "memory.db")
     # The route ladder (agent/routes.py): the person's own plan, then their own API key, then ChaseOS Cloud.
     # The guard picks per job, so a plan never takes client work and a Claude plan never takes a headless job.
     reasoners = ordered_routes(claude_model)
     runtime = AgentRuntime(data_dir, toolbox=toolbox, reasoners=reasoners)
+    runtime.memory = memory
     from chaser_agent import chaser_home
     from chaser_agent.agent.guards import Limits
 
     settings = chaser_home.load()
     runtime.limits = Limits.from_settings(settings.get("limits"))
+    toolbox.blocked.update(str(tool) for tool in settings.get("blocked_tools") or [])
     if settings.get("provider") and settings["provider"] != "bridge":
         runtime.default_reasoner = reasoners[0].reasoner_id  # the person's own choice leads the ladder; a pack may change it
     _start_approval_sweeper(runtime)
     runtime.mcp = add_mcp_tools(toolbox, settings)
-    runtime.add_workflow(general_workflow(runtime.mcp.tool_ids))
+    from chaser_agent.browser.tools import add_browser
+
+    runtime.browser = add_browser(runtime, settings)
+    web = runtime.browser.tool_ids if runtime.browser is not None else ()
+    runtime.add_workflow(general_workflow((*runtime.mcp.tool_ids, *web)))
+    runtime.add_workflow(TIDY)
     runtime.loaded_packs = [load_pack(path, runtime) for path in packs]
     _start_scheduler(runtime)  # after the packs, so a run can use their tools and workflows
     return runtime

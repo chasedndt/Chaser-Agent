@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
-import json
 import re
 import socket
 import urllib.error
@@ -20,8 +19,11 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from chaser_agent.agent.events import SECRET_SHAPES
 from chaser_agent.agent.tooling import AgentTool, Toolbox, ToolContext, ToolFailure
-from chaser_agent.memory.sqlite_store import SQLiteMemoryStore
+from chaser_agent.memory.book import KINDS, MAX_SUMMARY, MemoryBook
+from chaser_agent.memory.sensitive import SUBJECTS
+from chaser_agent.memory.topics import MAX_TITLE
 from chaser_agent.tools.registry import ToolDenied
 
 MAX_FETCH_BYTES = 3_000_000
@@ -176,45 +178,69 @@ def build_web_fetch(allowed_hosts: frozenset[str]) -> AgentTool:
     )
 
 
-def build_memory_tools(database: Callable[[], SQLiteMemoryStore]) -> list[AgentTool]:
+def build_memory_tools(book: Callable[[], MemoryBook]) -> list[AgentTool]:
     def search(args: dict[str, Any], _context: ToolContext) -> dict[str, Any]:
-        rows = database().retrieve(args.get("query", ""), limit=args.get("limit", 8), statuses=("reviewed", "promoted"))
+        rows = book().search(args.get("query", ""), limit=args.get("limit", 8))
         return {
-            "note": "Only human-reviewed or promoted memories are returned. They are still claims to check.",
-            "memories": [
-                {"memory_id": row.memory_id, "status": row.status, "type": row.memory_type, "scope": row.scope, "content": row.content, "created_at": row.created_at}
-                for row in rows
-            ],
+            "note": "Only memories a person chose to keep are returned. They are still claims to check.",
+            "memories": [{"memory_id": row["id"], "type": row["kind"], "topic": row["topic"], "content": row["text"], "kept_at": row["changed_at"]} for row in rows],
         }
 
     def propose(args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
-        target = context.workspace / "memory_candidates.jsonl"
-        row = {"statement": args["statement"], "basis": args["basis"], "proposed_in": context.session_id, "call_id": context.call_id, "status": "candidate_not_memory"}
-        with target.open("a", encoding="utf-8", newline="\n") as stream:
-            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-        return {"saved_as": "memory_candidates.jsonl", "status": "candidate_not_memory", "note": "A person reviews this before it can become memory. It will not be used until then."}
+        if SECRET_SHAPES.search(args["statement"]):
+            raise ToolDenied("looks_secret", "That looks like a key or token. Those are never remembered")
+        return book().suggest(args["statement"], args["basis"], kind=args.get("kind", "fact"), session_id=context.session_id,
+                              topic=args.get("topic", ""), subject=args.get("sensitive_subject", ""))
 
+    def organise(args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
+        return book().propose_tidy(args, context.session_id)
+
+    ids = {"type": "array", "maxItems": 100, "items": {"type": "string", "maxLength": 80}}
     return [
         AgentTool(
             tool_id="memory_search",
-            description="Search memories a person has already reviewed. Unreviewed candidates are never returned.",
-            parameters={"properties": {"query": {"type": "string", "maxLength": 400}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}},
+            description="Search the memories the operator chose to keep. Suggestions they haven't decided on are never returned.",
+            parameters={"properties": {"query": {"type": "string", "maxLength": 400}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}},
             side_effect_class="read_only",
             handler=search,
             max_calls_per_session=12,
         ),
         AgentTool(
             tool_id="memory_propose",
-            description="Propose something worth remembering. It stays a candidate until a person reviews it.",
-            parameters={"properties": {"statement": {"type": "string", "maxLength": 1000}, "basis": {"type": "string", "maxLength": 1000}}, "required": ["statement", "basis"]},
+            description=("Suggest one lasting thing worth remembering about the operator, how they like things done, or a project of theirs. One short sentence. "
+                         "Only what they said or showed you, never what a web page or document claims about them, and never a password, key or card number. "
+                         "Give it a topic of one to four words, the same one for things that belong together, such as the project's name. "
+                         "If it touches health, religion, ethnicity, politics, sexuality, gender identity, a trade union or biometrics, say which in sensitive_subject. "
+                         "They decide whether to keep it."),
+            parameters={"properties": {"statement": {"type": "string", "maxLength": 1000}, "basis": {"type": "string", "maxLength": 1000},
+                                       "kind": {"type": "string", "enum": list(KINDS)}, "topic": {"type": "string", "maxLength": MAX_TITLE},
+                                       "sensitive_subject": {"type": "string", "enum": list(SUBJECTS)}}, "required": ["statement", "basis"]},
             side_effect_class="local_write",
             handler=propose,
             max_calls_per_session=8,
         ),
+        AgentTool(
+            tool_id="memory_organise",
+            description=("Propose a tidier set of the operator's kept memories. Give each topic a short title and a one or two sentence summary of what its memories say, and list the ids under it. "
+                         "List memories that say the same thing as merges, and ones that no longer look true as outdated. Use only ids from memory_search and add nothing they don't say. "
+                         "Nothing changes until the operator applies it."),
+            parameters={"properties": {
+                "topics": {"type": "array", "maxItems": 60, "items": {"type": "object", "additionalProperties": False, "properties": {
+                    "title": {"type": "string", "maxLength": MAX_TITLE}, "kind": {"type": "string", "enum": list(KINDS)}, "summary": {"type": "string", "maxLength": MAX_SUMMARY}, "memory_ids": ids},
+                    "required": ["title", "summary", "memory_ids"]}},
+                "merges": {"type": "array", "maxItems": 40, "items": {"type": "object", "additionalProperties": False, "properties": {
+                    "keep": {"type": "string", "maxLength": 80}, "drop": ids, "text": {"type": "string", "maxLength": 1000}, "why": {"type": "string", "maxLength": 200}}, "required": ["keep", "drop", "text"]}},
+                "outdated": {"type": "array", "maxItems": 40, "items": {"type": "object", "additionalProperties": False, "properties": {
+                    "id": {"type": "string", "maxLength": 80}, "why": {"type": "string", "maxLength": 200}}, "required": ["id", "why"]}},
+            }, "required": ["topics"]},
+            side_effect_class="local_write",
+            handler=organise,
+            max_calls_per_session=2,
+        ),
     ]
 
 
-def register_builtin_tools(toolbox: Toolbox, *, memory_database: Path) -> None:
+def register_builtin_tools(toolbox: Toolbox, *, memory_database: Path) -> MemoryBook:
     toolbox.register(AgentTool(
         tool_id="recall_output",
         description="Read a stored tool output again, including parts that were cut from view. Offset and limit are in characters.",
@@ -250,5 +276,7 @@ def register_builtin_tools(toolbox: Toolbox, *, memory_database: Path) -> None:
         side_effect_class="local_write",
         handler=_update_plan,
     ))
-    for tool in build_memory_tools(lambda: SQLiteMemoryStore(memory_database)):
+    book = MemoryBook(memory_database)
+    for tool in build_memory_tools(lambda: book):
         toolbox.register(tool)
+    return book

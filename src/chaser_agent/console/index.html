@@ -1,79 +1,158 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="grove">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chaser</title>
+<link rel="icon" href="/assets/motion/dormant.png">
+<link rel="preload" href="/console/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/console/fonts/mona-sans.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="/console/look.css">
 <link rel="stylesheet" href="/console/app.css">
+<link rel="stylesheet" href="/console/panel.css">
+<link rel="stylesheet" href="/console/overlay.css">
+<script src="/console/look.js"></script>
+<script src="/console/panel.js" defer></script>
+<script src="/console/voice.js" defer></script>
+<script src="/console/overlay.js" defer></script>
 <script src="/console/app.js" defer></script>
 </head>
-<body>
+<body data-page="home">
+<svg width="0" height="0" class="sprite" aria-hidden="true">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5.5h16v11H11l-4.5 3.5v-3.5H4z"/></symbol>
+  <symbol id="i-memory" viewBox="0 0 24 24"><path d="M12 3.5 21 8l-9 4.5L3 8zM3 12.2l9 4.5 9-4.5M3 16.3l9 4.5 9-4.5"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12.5h4l3-7.5 4.2 14 3-6.5H21"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.2 4.8 6v5.8c0 4.3 3 7.4 7.2 9 4.2-1.600 7.200-4.700 7.200-9V6zM8.800 12l2.300 2.300 4.200-4.600"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 7.200V12l3.300 2"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7.500h9M18.500 7.500H20M4 16.500h1.500M11 16.500h9"/><circle cx="15.700" cy="7.500" r="2.500"/><circle cx="8.300" cy="16.500" r="2.500"/></symbol>
+  <symbol id="i-web" viewBox="0 0 24 24"><path d="M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM3.500 12h17M12 3.500c5 5 5 12 0 17M12 3.500c-5 5-5 12 0 17"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3.500h8l4 4v13H6zM14 3.500v4h4M9 12h6M9 15.500h6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.500 4.500a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l5 5"/></symbol>
+  <symbol id="i-act" viewBox="0 0 24 24"><path d="M5 4l5.500 15 2.300-6.200L19 10.500z"/></symbol>
+  <symbol id="i-files" viewBox="0 0 24 24"><path d="M3.500 6h6l2 2.500h9v10h-17z"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7.500h16M4 12h16M4 16.500h16"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.500" width="6" height="10.500" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19.500v-15M5.500 11 12 4.500l6.500 6.500"/></symbol>
+  <symbol id="i-private" viewBox="0 0 24 24"><path d="M5 19.500V11a7 7 0 0 1 14 0v8.500l-2.400-1.800-2.300 1.800-2.300-1.800-2.300 1.800-2.300-1.800z"/><path d="M9.500 10.800v.4M14.500 10.800v.4"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.500"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.500 5.500 8 12l6.500 6.500"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9.500 5.500 16 12l-6.500 6.500"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5.500 9.500 6.500 6.500 6.500-6.500"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.500" width="14" height="9.500" rx="2"/><path d="M8 10.500V8a4 4 0 0 1 8 0v2.500"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.500c.8 4.900 3.600 7.700 8.500 8.500-4.900.8-7.700 3.600-8.500 8.500-.8-4.900-3.600-7.700-8.500-8.500 4.900-.8 7.700-3.600 8.500-8.500z"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M12 4v11M7 10.500l5 5 5-5M4.500 20h15"/></symbol>
+  <symbol id="i-in" viewBox="0 0 24 24"><path d="M12 15.500v-11M7 9l5-5 5 5M4.500 20h15"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.500 20c.8-4 3.700-6 7.500-6s6.700 2 7.500 6"/></symbol>
+  <symbol id="i-look" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 3.500v17a8.500 8.500 0 0 0 0-17z"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.500" r="4"/><path d="m11 12.500 8-8M16 7.500l2.500 2.500"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.500 4.500 4.500L19 7.500"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 11.200V16M12 8v.2"/></symbol>
+  <symbol id="i-keys" viewBox="0 0 24 24"><rect x="3" y="6.500" width="18" height="11" rx="2"/><path d="M7 10.500h.1M10.300 10.500h.1M13.700 10.500h.1M17 10.500h.1M8 14h8"/></symbol>
+</svg>
+
 <main class="hud" id="hud" data-tone="idle">
-  <header class="pill">
+  <header class="top">
+    <button type="button" class="side-toggle" id="left-toggle" data-side="left"></button>
     <button type="button" class="face" id="toggle" aria-expanded="false" aria-controls="panel" aria-label="Show what Chaser is doing">
-      <video id="motion" muted loop playsinline disablepictureinpicture disableremoteplayback poster="/assets/motion/dormant.png" src="/assets/motion/dormant.mp4" aria-hidden="true"></video>
-      <img id="motion-still" src="/assets/motion/dormant.png" alt="" hidden>
+      <span class="stage" id="stage" aria-hidden="true">
+        <video muted loop playsinline disablepictureinpicture disableremoteplayback></video>
+        <video muted loop playsinline disablepictureinpicture disableremoteplayback></video>
+        <img src="/assets/motion/dormant.png" alt="">
+      </span>
     </button>
     <button type="button" class="status" id="toggle-text" aria-hidden="true" tabindex="-1">
-      <span class="state"><i></i><b id="state-text">Connecting</b><small id="meta"></small></span>
+      <span class="state"><b id="state-text">Connecting</b><small id="meta"></small></span>
       <span class="now" id="now" aria-live="polite"></span>
     </button>
-    <button type="button" class="control" id="stop" hidden>Stop</button>
-    <button type="button" class="chevron" id="chevron" aria-label="Show or hide details"><span aria-hidden="true"></span></button>
+    <span class="meter" id="meter" aria-hidden="true" hidden><i></i><i></i><i></i><i></i><i></i></span>
+    <button type="button" class="stop" id="stop" hidden>Stop</button>
+    <button type="button" class="side-toggle" id="right-toggle" data-side="right"></button>
+    <button type="button" class="ghost" id="chevron" aria-label="Show or hide details"><svg class="icon"><use href="#i-down"/></svg></button>
   </header>
 
   <section class="panel" id="panel" hidden>
-    <div class="goal" id="goal" hidden></div>
-    <div class="progress" id="progress" hidden></div>
+    <div class="left" id="left">
+      <div class="left-head"><img class="mark" src="/assets/motion/dormant.png" alt=""><strong>Chaser</strong></div>
+      <nav class="menu" id="menu" aria-label="Chaser">
+        <button type="button" class="new-task" id="new-task"><svg class="icon"><use href="#i-plus"/></svg><span>New task</span></button>
+        <button type="button" data-view="chat" aria-current="page"><svg class="icon"><use href="#i-chat"/></svg><span>Chat</span></button>
+        <button type="button" data-view="memory"><svg class="icon"><use href="#i-memory"/></svg><span>Memory</span><b id="memory-count" hidden></b></button>
+        <button type="button" data-view="activity"><svg class="icon"><use href="#i-activity"/></svg><span>Activity</span></button>
+        <button type="button" data-view="permissions"><svg class="icon"><use href="#i-shield"/></svg><span>Permissions</span></button>
+        <button type="button" data-view="schedules"><svg class="icon"><use href="#i-clock"/></svg><span>Schedules</span></button>
+        <a id="parent" target="_blank" rel="noopener" hidden></a>
+      </nav>
+      <div class="left-lists" id="left-lists"></div>
+      <button type="button" class="profile" id="settings-button" title="You and your settings"><i id="initial" aria-hidden="true"></i><span><b id="profile-name">Add your name</b><small>Settings</small></span><svg class="icon"><use href="#i-sliders"/></svg></button>
+    </div>
 
-    <div class="activity" id="activity">
-      <div class="empty" id="empty">
-        <div class="welcome" id="welcome" hidden>
-          <h3>Welcome to Chaser</h3>
-          <p>Three short steps: your ChaseOS Cloud key, your name on approvals, and the keys that stop Chaser. Then check everything is ready.</p>
-          <button type="button" class="yes" id="welcome-start">Set up Chaser</button>
+    <div class="chat fresh" id="chat">
+      <h2 class="goal" id="goal" hidden></h2>
+      <div class="progress" id="progress" hidden></div>
+      <div class="activity" id="activity">
+        <div class="empty" id="empty">
+          <div class="scene hero" id="hero">
+            <div class="hero-words">
+              <p class="hello" id="hello"></p>
+              <h1>What do you need done?</h1>
+              <p class="hero-state" id="hero-state"></p>
+            </div>
+          </div>
+          <div class="welcome" id="welcome" hidden>
+            <p>Tell Chaser who you are and what it may remember. It takes a couple of minutes, and you can skip any of it.</p>
+            <button type="button" class="main" id="welcome-start">Get started</button>
+          </div>
         </div>
-        <p>Say what you need in a sentence. Chaser checks its sources, does what it's allowed to, and asks before anything leaves this computer.</p>
-        <div class="suggestions" id="suggestions"></div>
       </div>
+
+      <div class="pending" id="pending" hidden></div>
+      <p class="route" id="route" hidden></p>
+      <p class="notice" id="notice" role="status"></p>
+
+      <div class="composer">
+        <textarea id="input" rows="1" placeholder="Tell Chaser what to do" aria-label="Tell Chaser what to do"></textarea>
+        <div class="composer-row">
+          <button type="button" class="private" id="private" role="switch" aria-checked="false" title="A private task uses none of your memories and keeps nothing"><svg class="icon"><use href="#i-private"/></svg><span>Private</span></button>
+          <span class="grow"></span>
+          <button type="button" class="ghost" id="mic" aria-label="Talk to Chaser" title="Talk to Chaser" hidden><svg class="icon"><use href="#i-mic"/></svg></button>
+          <button type="button" id="send" aria-label="Send"><svg class="icon"><use href="#i-send"/></svg></button>
+        </div>
+      </div>
+      <div class="ideas" id="ideas"></div>
+
+      <nav class="foot">
+        <button type="button" class="link" id="new-work" hidden>New task</button>
+        <button type="button" class="link" id="recent-button" aria-expanded="false">Earlier work</button>
+        <button type="button" class="link" id="files-button" hidden>Files</button>
+        <span class="grow"></span>
+        <button type="button" class="ghost" id="menu-button" aria-label="Menu" title="Menu" aria-expanded="false" aria-controls="menu"><svg class="icon"><use href="#i-menu"/></svg></button>
+      </nav>
+      <div class="drawer" id="drawer" hidden></div>
     </div>
 
-    <div class="pending" id="pending" hidden></div>
-    <p class="route" id="route" hidden></p>
-    <p class="notice" id="notice" role="status"></p>
+    <section class="view" id="view" hidden aria-labelledby="view-title"></section>
 
-    <div class="composer">
-      <textarea id="input" rows="1" placeholder="Tell Chaser what to do" aria-label="Tell Chaser what to do"></textarea>
-      <button type="button" id="send" aria-label="Send"><span aria-hidden="true">↑</span></button>
-    </div>
-
-    <nav class="foot">
-      <button type="button" class="link" id="recent-button" aria-expanded="false">Earlier work</button>
-      <button type="button" class="link" id="files-button" hidden>Files</button>
-      <button type="button" class="link" id="new-work" hidden>New</button>
-      <button type="button" class="link" id="settings-button">Settings</button>
-      <button type="button" class="link" id="about-button" aria-expanded="false" aria-controls="about">About</button>
-      <span class="grow"></span>
-      <a class="link" id="parent" target="_blank" rel="noopener" hidden></a>
-    </nav>
-    <div class="drawer" id="drawer" hidden></div>
-
-    <section class="settings" id="settings" hidden aria-labelledby="settings-title">
-      <div class="settings-head"><strong id="settings-title">Settings</strong><button type="button" class="control" id="settings-close">Close</button></div>
-      <nav class="tabs" id="settings-tabs" role="tablist"></nav>
-      <div class="settings-body" id="settings-body"></div>
+    <section class="view settings" id="settings" hidden aria-labelledby="settings-title">
+      <header class="view-head"><h2 id="settings-title">Settings</h2><button type="button" class="ghost" id="settings-close" aria-label="Close" title="Close"><svg class="icon"><use href="#i-close"/></svg></button></header>
+      <nav class="settings-tabs" id="settings-tabs" role="tablist"></nav>
+      <div class="view-body" id="settings-body"></div>
       <div class="settings-foot" id="settings-foot" hidden></div>
     </section>
-    <div class="about" id="about" hidden>
-      <p><strong>Chaser</strong> <span id="about-version"></span> · open source under the <a href="https://github.com/chasedndt/Chaser-Agent/blob/main/LICENSE" target="_blank" rel="noopener">MIT licence</a> · <a href="https://github.com/chasedndt/Chaser-Agent/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">Third-party notices</a></p>
-      <p><a href="https://chaseintech.com/terms/" target="_blank" rel="noopener">Terms</a> · <a href="https://chaseintech.com/privacy/" target="_blank" rel="noopener">Privacy</a> · <a href="https://chaseintech.com/ai-and-agents/" target="_blank" rel="noopener">AI and agents</a></p>
-      <p>Answers, drafts and briefs here are written by AI models. Check them before you rely on them.</p>
-    </div>
   </section>
 </main>
 
+<template id="about">
+  <h3>Chaser <span class="about-version"></span></h3>
+  <p>Open source under the <a href="https://github.com/chasedndt/Chaser-Agent/blob/main/LICENSE" target="_blank" rel="noopener">MIT licence</a>, with <a href="https://github.com/chasedndt/Chaser-Agent/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">third-party notices</a>.</p>
+  <p><a href="https://chaseintech.com/terms/" target="_blank" rel="noopener">Terms</a>, <a href="https://chaseintech.com/privacy/" target="_blank" rel="noopener">Privacy</a> and <a href="https://chaseintech.com/ai-and-agents/" target="_blank" rel="noopener">AI and agents</a>.</p>
+  <p>Answers, drafts and briefs here are written by AI models. Check them before you rely on them.</p>
+</template>
+
 <dialog id="viewer">
-  <div class="viewer-head"><strong id="viewer-title"></strong><button type="button" id="viewer-close" class="control">Close</button></div>
+  <div class="viewer-head"><strong id="viewer-title"></strong><button type="button" id="viewer-close" class="ghost" aria-label="Close" title="Close"><svg class="icon"><use href="#i-close"/></svg></button></div>
   <iframe id="viewer-frame" sandbox title="Saved file" hidden></iframe>
   <pre id="viewer-text" hidden></pre>
 </dialog>

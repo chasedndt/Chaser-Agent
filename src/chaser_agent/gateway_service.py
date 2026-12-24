@@ -31,6 +31,8 @@ HEALTHY_AFTER = 120  # seconds up before a crash counts as new, not part of a lo
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "Chaser Agent"
 FLAGS = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) if os.name == "nt" else 0
+# The supervisor has no console, so without this Windows opens a visible one for the service, and closing it kills the service.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BREAKAWAY = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000) if os.name == "nt" else 0
 
 
@@ -52,8 +54,19 @@ def _env() -> dict[str, str]:
 
 
 def _note(log: Path, text: str) -> None:
-    with open(log, "a", encoding="utf-8") as stream:
-        stream.write(f"{datetime.now(UTC).isoformat(timespec='seconds')} supervisor: {text}\n")
+    try:
+        with open(log, "a", encoding="utf-8") as stream:
+            stream.write(f"{datetime.now(UTC).isoformat(timespec='seconds')} supervisor: {text}\n")
+    except OSError:
+        pass  # a line in the log is never worth losing the service for
+
+
+def _asked_to_stop(stop: Path) -> bool:
+    """A very busy Windows can refuse even this look. That isn't a request to stop, and it's asked again shortly."""
+    try:
+        return stop.exists()
+    except OSError:
+        return False
 
 
 def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, sleep: Callable[[float], None] = time.sleep,
@@ -73,22 +86,26 @@ def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, slee
     try:
         while True:
             started = time.monotonic()
-            with open(log, "ab") as out, open(str(log) + ".err", "ab") as err:
-                child = subprocess.Popen(command or service_command(settings), cwd=str(folder), env=_env(),
-                                         stdin=subprocess.DEVNULL, stdout=out, stderr=err)
-            (folder / SERVICE_PID).write_text(str(child.pid), encoding="ascii")
-            while child.poll() is None:
-                if stop.exists():
+            child = None
+            try:
+                with open(log, "ab") as out, open(str(log) + ".err", "ab") as err:
+                    child = subprocess.Popen(command or service_command(settings), cwd=str(folder), env=_env(),
+                                             stdin=subprocess.DEVNULL, stdout=out, stderr=err, creationflags=NO_WINDOW)
+                (folder / SERVICE_PID).write_text(str(child.pid), encoding="ascii")
+            except OSError as problem:  # couldn't start it just now: wait and try again, like any other stop
+                _note(log, f"trouble starting the service: {problem}")
+            while child is not None and child.poll() is None:
+                if _asked_to_stop(stop):
                     child.terminate()
                     child.wait(30)
                     break
                 sleep(0.5)
-            if stop.exists():
+            if _asked_to_stop(stop):
                 _note(log, "stopped on request")
                 return restarts
             failures = 1 if time.monotonic() - started >= healthy_after else failures + 1
             wait = BACKOFF[min(failures - 1, len(BACKOFF) - 1)]
-            _note(log, f"the service stopped (code {child.returncode}); starting it again in {wait} s")
+            _note(log, f"the service stopped (code {child.returncode if child else 'none'}); starting it again in {wait} s")
             if max_restarts is not None and restarts >= max_restarts:
                 return restarts
             restarts += 1
@@ -133,7 +150,10 @@ def start_detached(settings: dict[str, Any], *, wait: float = 60) -> tuple[bool,
 def _listening_pid(port: int) -> int | None:
     if os.name != "nt":
         return None
-    done = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=20)
+    try:
+        done = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
     for line in done.stdout.splitlines():
         parts = line.split()
         if len(parts) >= 5 and parts[1] == f"127.0.0.1:{port}" and parts[3].upper() == "LISTENING":

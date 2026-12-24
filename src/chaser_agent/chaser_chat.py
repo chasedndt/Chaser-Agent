@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable
 
 from chaser_agent import chaser_home, chaser_inputs, setup_checks, terminal_theme
+from chaser_agent.attention import asked_for
 
 ACTIVE = {"queued", "reasoning", "running_tool"}
 WAITING = {"awaiting_human", "awaiting_approval"}
@@ -148,14 +149,15 @@ class Chat:
         else:
             self.say("")
             args = json.dumps(pending.get("args") or {}, ensure_ascii=False, indent=1).splitlines()
-            body = [f"wants to run {self.paint(str(pending.get('tool')), 'head')} with exactly this:", *(self.paint("  " + line[:84], "dim") for line in args[:20])]
+            body = [self.paint(asked_for(pending), "head"), *([self.paint(f"Asks because: {pending['reason']}", "dim")] if pending.get("reason") else []),
+                    self.paint(f"{pending.get('tool')}, with exactly this:", "dim"), *(self.paint("  " + line[:84], "dim") for line in args[:20])]
             if len(args) > 20:
                 body.append(self.paint(f"  … {len(args) - 20} more lines in the HUD", "dim"))
             signed = self.decided_by or "local_operator (set your name: chaser setup name)"
             body += ["", self.paint(f"digest {str(pending.get('digest'))[:24]}…   signed {signed}", "dim")]
             self.card(body, title=self.paint("Needs your yes", "warn"), tone="warn")
             reply = self.ask(self.paint("  ❯ ", "warn") + self.paint("y", "key") + self.paint(" yes   ", "dim") + self.paint("a", "key")
-                             + self.paint(f" yes, and don't ask again for {pending.get('tool')} here   ", "dim") + self.paint("n", "key")
+                             + self.paint(f" {(pending.get('remember') or 'yes, and stop asking about ' + str(pending.get('tool')) + ' in this task').lower()}   ", "dim") + self.paint("n", "key")
                              + self.paint(" no   ", "dim") + self.paint("enter", "key") + self.paint(" later  ", "dim")).strip().lower()
             if reply not in {"y", "yes", "a", "always", "n", "no"}:
                 return False

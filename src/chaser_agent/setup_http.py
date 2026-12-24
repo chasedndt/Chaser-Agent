@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from chaser_agent import chaser_home, cloud_key, setup_checks, shortcuts
+from chaser_agent.overlay import launcher
 
 PREFIX = "/v1/agent/setup"
 POSTS = {f"{PREFIX}/key", f"{PREFIX}/key/remove", f"{PREFIX}/profile", f"{PREFIX}/shortcuts"}
@@ -32,8 +33,8 @@ def overview(runtime: Any, port: int) -> dict[str, Any]:
     return {
         "onboarded": bool(settings.get("onboarded_at")), "reviewer": settings.get("reviewer") or "",
         "data_dir": str(runtime.data_dir), "port": port, "key": _key_state(runtime),
-        "shortcuts": shortcuts.overview(settings["shortcuts"]),
-        "shortcuts_note": "Chaser holds these keys once it can use the mouse and keyboard. Until then they're kept free for it.",
+        "shortcuts": shortcuts.overview(settings["shortcuts"], launcher.held_keys()),
+        "shortcuts_note": "Open, Talk and Stop work in every app while Chaser's window is on. Take over does nothing yet: it's kept for when Chaser can use the mouse and keyboard.",
     }
 
 

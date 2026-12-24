@@ -12,6 +12,10 @@ yes on its exact arguments. MCP servers' tools that are not marked read-only tak
 this route, because Chaser can't see what a server does with a call (see
 docs/05_Runtime_Adapters/MCP-Client.md). Built-in tools still never send mail,
 publish, pay or deploy.
+
+A tool that acts somewhere a person can set rules for, such as a website, declares `need`. It works out from the
+exact arguments whether this call waits for a person or runs under a rule they already set, and says so in plain
+words. Bypass mode, "always allow" and a schedule's standing grant still don't apply to it.
 """
 
 from __future__ import annotations
@@ -56,6 +60,17 @@ class ToolContext:
     read_only_folders: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Need:
+    """What one exact call needs before it runs. A call that isn't allowed at all raises ToolDenied instead."""
+
+    person: bool  # wait for a person's yes on this call
+    words: str = ""  # what it does, in plain words: "Press “Send” on example.com"
+    reason: str = ""  # why it asks, or the rule that covers it
+    site: str = ""
+    remember: str = ""  # what "always" would mean for this call; empty when it can't be remembered
+
+
 class ToolFailure(RuntimeError):
     """A tool could not do its job. The message is shown to the model and the operator."""
 
@@ -82,6 +97,11 @@ class AgentTool:
     # Tools that share a budget, such as every tool from one MCP server: together they may run this many times a session.
     call_group: str = ""
     max_calls_per_group: int = 0
+    # Worked out per call from its arguments and session (see Need), for tools a person sets rules for.
+    need: Callable[[dict[str, Any], str], Need] | None = None
+    # Told about a person's yes: (the request they saw, session_id, decided_by, remember). Returns words for the receipt when it
+    # saved a rule. It gets the request rather than looking around again, so a yes covers what was asked and nothing newer.
+    on_approved: Callable[[dict[str, Any], str, str, bool], str | None] | None = None
 
     def catalogue_entry(self) -> dict[str, Any]:
         return {
@@ -146,6 +166,9 @@ class Toolbox:
     """Declared tools. Registration is not permission; sessions carry their own grants."""
 
     _tools: dict[str, AgentTool] = field(default_factory=dict)
+    blocked: set[str] = field(default_factory=set)  # switched off by the person, whatever a session was granted
+    # Whether the person blocked the site an address is on. A block holds for every tool that takes one, not only the browser.
+    site_blocked: Callable[[str], bool] | None = None
 
     def register(self, tool: AgentTool) -> None:
         if tool.side_effect_class in APPROVAL_ONLY_SIDE_EFFECTS:
@@ -164,14 +187,19 @@ class Toolbox:
         return tuple(sorted(self._tools))
 
     def catalogue(self, grants: frozenset[str]) -> list[dict[str, Any]]:
-        return [self._tools[tool_id].catalogue_entry() for tool_id in sorted(grants) if tool_id in self._tools]
+        return [self._tools[tool_id].catalogue_entry() for tool_id in sorted(grants - self.blocked) if tool_id in self._tools]
 
     def authorize(self, tool_id: str, args: dict[str, Any], grants: frozenset[str], counts: dict[str, int]) -> AgentTool:
         tool = self._tools.get(tool_id)
         if tool is None:
             raise ToolDenied("unregistered_tool", f"{tool_id!r} does not exist")
+        address = args.get("url") if isinstance(args, dict) else None
+        if self.site_blocked is not None and tool.need is None and isinstance(address, str) and self.site_blocked(address):
+            raise ToolDenied("site_blocked", "that website is blocked in Permissions")
         if tool_id not in grants:
             raise ToolDenied("tool_not_granted", f"{tool_id!r} is not granted to this session")
+        if tool_id in self.blocked:
+            raise ToolDenied("tool_switched_off", f"The operator has switched {tool_id!r} off")
         if counts.get(tool_id, 0) >= tool.max_calls_per_session:
             raise ToolDenied("call_budget_exceeded", f"{tool_id!r} used its {tool.max_calls_per_session} calls")
         if tool.call_group and tool.max_calls_per_group:

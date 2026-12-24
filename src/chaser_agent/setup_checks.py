@@ -63,7 +63,7 @@ def make_private_folder(folder: Path) -> None:
         os.chmod(folder, 0o700)
         return
     done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PRIVATE_FOLDER_PS],
-                          env={**os.environ, "CHASER_PRIVATE_FOLDER": str(folder)}, capture_output=True, text=True, timeout=60)
+                          env={**os.environ, "CHASER_PRIVATE_FOLDER": str(folder)}, capture_output=True, text=True, timeout=240)  # PowerShell alone can take minutes to start on a very busy computer
     if done.returncode != 0:
         raise OSError(f"Couldn't make {folder} private: {done.stderr.strip()[:300]}")
 
@@ -156,10 +156,12 @@ def run(settings: dict[str, Any] | None = None, *, online: bool = False, environ
     if os.name == "nt":
         rows.append(row("hud", "The HUD window", OK if EDGE.is_file() else WARN,
                         "Microsoft Edge is installed" if EDGE.is_file() else "Microsoft Edge wasn't found", None if EDGE.is_file() else "Install Edge, or open the HUD in any browser"))
-    keys = shortcuts.overview(settings.get("shortcuts") or {})
+    from chaser_agent.overlay import launcher  # it needs this module too
+
+    keys = shortcuts.overview(settings.get("shortcuts") or {}, launcher.held_keys())
     clashes = [item["title"] for item in keys if item["state"] in {"taken", "invalid"}]
-    rows.append(row("shortcuts", "Keys that stop Chaser", WARN if clashes else OK,
-                    f"Can't use: {', '.join(clashes)}" if clashes else "All free on this computer", "chaser shortcuts to change them" if clashes else None))
+    rows.append(row("shortcuts", "Keys that work in every app", WARN if clashes else OK,
+                    f"Can't use: {', '.join(clashes)}" if clashes else "On, or free for Chaser to use", "chaser shortcuts to change them" if clashes else None))
     reviewer = (settings.get("reviewer") or "").strip()
     rows.append(row("reviewer", "Your name on approvals", OK if reviewer else WARN,
                     f"Approvals are signed \"{reviewer}\"" if reviewer else "Approvals are signed \"local_operator\"", None if reviewer else "Set it in Settings, or run: chaser setup"))

@@ -31,7 +31,7 @@ chaser = "chaser_agent.chaser_cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-chaser_agent = ["console/*"]
+chaser_agent = ["console/*", "console/fonts/*", "overlay/native/*", "browser/*.js"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
