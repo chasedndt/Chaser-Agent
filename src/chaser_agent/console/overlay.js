@@ -23,6 +23,11 @@
   const hosted = Boolean(bridge) && asked;
 
   let level = 'bar';
+  let shape = 'icon';  // which small shape you chose: a head in a box, or a tab at the side
+  let doing = 'idle';
+  let face = 'dormant';  // the face that goes with it
+  let told = '';  // the last thing the page said it was doing
+  let settle = 0;
   let hud = null;  // app.js's own controls, once it has started
   let feed = { waiting: 0, working: 0, items: [], labels: {}, more: 0, unreadable: [] };
   let session = null;
@@ -34,6 +39,7 @@
   let dragged = false;
   let press = null;
 
+  const small = () => level === 'icon' || level === 'side';
   const post = (message) => { if (hosted) bridge.postMessage(message); };
 
   function el(tag, className, text) {
@@ -61,7 +67,7 @@
 
   const tools = el('span', 'tools');
   tools.append(
-    button('ghost tool shrink', 'min', 'Make smaller', () => ask(level === 'full' ? 'panel' : level === 'panel' ? 'bar' : 'icon')),
+    button('ghost tool shrink', 'min', 'Make smaller', () => ask(level === 'full' ? 'panel' : level === 'panel' ? 'bar' : 'small')),
     button('ghost tool grow-window', 'max', 'Fill the screen', () => ask(level === 'full' ? 'panel' : 'full')),
     button('ghost tool hide', 'close', 'Hide. Chaser stays by the clock', () => post({ type: 'hide' })),
   );
@@ -131,7 +137,21 @@
     const task = level === 'full' && page === 'task' && window.chaserLook.sides.rightOpen();
     const home = page === 'home' && (level === 'full' || level === 'panel');
     window.chaserLook.stage.place(task ? railScene : home ? hero : $('toggle'));
-    window.chaserLook.stage.freeze(level === 'icon' && !feed.waiting);
+    mark();
+  }
+
+  // What Chaser is doing, on its picture at every size. Small and with nothing on, it keeps still.
+  const DOING = { opening: 'is about to listen', listening: 'is listening', reading: 'is working out what you said', shown: 'heard you', working: 'is working', needs: 'needs you', blocked: 'is stuck', done: 'is done' };
+  const DONE_MS = 20000;  // long enough to notice that it finished, then it rests
+  function mark() {
+    // Something waiting for you comes before a task that's over, and small, before one that's running: there are no words there to say so.
+    const free = doing === 'idle' || doing === 'done';
+    const now = feed.waiting && (free || (small() && doing === 'working')) ? 'needs' : feed.working && free ? 'working' : doing;
+    document.body.dataset.doing = now;
+    if (small()) $('toggle').title = `Chaser ${DOING[now] || 'is ready'}`; else $('toggle').removeAttribute('title');
+    window.chaserLook.stage.freeze(small() && now === 'idle');
+    // Small, the face is all there is to read, so it says the same as the light round it.
+    window.chaserLook.stage.show((small() && now !== told && { needs: 'awaiting-approval', working: 'tracking', idle: 'dormant' }[now]) || face);
   }
   window.chaserLook.sides.watch(stand);
 
@@ -207,7 +227,7 @@
     $('toggle').setAttribute('aria-label', feed.waiting ? `${feed.waiting} waiting for you. Show what Chaser is doing` : 'Show what Chaser is doing');
     drawOthers();
     if (level === 'full') fillList(needs);
-    if (hud) window.chaserLook.stage.freeze(level === 'icon' && !feed.waiting);
+    if (hud) mark();
     if (!$('drawer').hidden && $('drawer').dataset.kind === 'needs') fillList($('drawer'));
   }
 
@@ -305,7 +325,7 @@
   if (hosted) {
     document.body.classList.add('hosted');
     const bar = document.querySelector('.top');
-    bar.addEventListener('pointerdown', (event) => { dragged = false; press = event.button === 0 ? { x: event.screenX, y: event.screenY } : null; });
+    bar.addEventListener('pointerdown', (event) => { dragged = false; press = event.button === 0 && !event.target.closest('.talk-key') ? { x: event.screenX, y: event.screenY } : null; });
     window.addEventListener('pointermove', (event) => {
       if (!press || level === 'full') return;
       if (Math.hypot(event.screenX - press.x, event.screenY - press.y) < DRAG_AFTER) return;
@@ -316,23 +336,23 @@
     window.addEventListener('pointerup', () => { press = null; });
     document.addEventListener('click', (event) => {
       if (dragged) { dragged = false; event.preventDefault(); event.stopImmediatePropagation(); return; }
-      if (level === 'icon' && event.target.closest('#toggle')) { event.stopImmediatePropagation(); ask(feed.waiting ? 'panel' : 'bar'); }
+      if (small() && event.target.closest('#toggle')) { event.stopImmediatePropagation(); ask(feed.waiting ? 'panel' : 'bar'); }
     }, true);
-    bar.addEventListener('dblclick', (event) => { if (!event.target.closest('button.tool, #stop, #chevron')) ask(level === 'full' ? 'panel' : 'full'); });
+    bar.addEventListener('dblclick', (event) => { if (!event.target.closest('button.tool, #stop, #chevron, .talk-key')) ask(level === 'full' ? 'panel' : 'full'); });
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || $('viewer').open || !$('settings').hidden) return;
-      if (level === 'full') { event.stopImmediatePropagation(); ask('panel'); } else if (level === 'bar') ask('icon');
+      if (level === 'full') { event.stopImmediatePropagation(); ask('panel'); } else if (level === 'bar') ask('small');
     }, true);
     bridge.addEventListener('message', (event) => {
       const message = event.data || {};
-      if (message.type === 'level') arrive(message.level);
+      if (message.type === 'level') { shape = message.small || shape; document.body.dataset.edge = message.edge || 'right'; arrive(message.level); }
       else if (message.type === 'attention') hear(message.data);
       else if (message.type === 'front') offerFront(message);
       else if (message.type === 'focus') $('input').focus();
       else if (message.type === 'contact') lost.hidden = message.ok;
       else if (message.type === 'keys' && hud) hud.reloadSettings();
       else if (message.type === 'stopped' && hud) hud.refresh();
-      else if (message.type === 'talk') window.chaserVoice.talk(message.what);
+      else if (message.type === 'talk') window.chaserVoice.talk(message.what, message.at);
     });
   }
 
@@ -342,12 +362,18 @@
     // The person chose how big it is. A question makes it breathe and notify, never spring open.
     quiet: hosted,
     // What Chaser is doing, in words, under it in the task panel.
-    says(state, meta) { railWords.firstChild.textContent = state; railWords.lastChild.textContent = meta; },
+    says(state, meta, now) { railWords.firstChild.textContent = state; railWords.lastChild.textContent = meta; if (now !== told) { told = now; doing = now; clearTimeout(settle); if (now === 'done') settle = setTimeout(() => { doing = 'idle'; mark(); }, DONE_MS); } mark(); },
+    face(name) { face = name; mark(); },
+    small,
+    // Small, there's no room for words, so the window opens to the bar while there are some.
+    peek: (on) => post({ type: 'peek', on }),
+    shape: () => shape,
+    useShape(value) { shape = value; post({ type: 'small', shape: value }); },
     stand,
     fit: (size) => post({ type: 'view', on: size.width >= 1000 }),
     // app.js opened or closed the panel: have the window match.
     opened(open) {
-      if (open && (level === 'icon' || level === 'bar')) ask('panel');
+      if (open && (small() || level === 'bar')) ask('panel');
       else if (!open && (level === 'panel' || (level === 'full' && hosted))) ask('bar');
     },
     event(event) {

@@ -29,6 +29,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -180,12 +181,15 @@ namespace Chaser.Overlay
     /// <summary>Where the overlay was left: level, corner, screen, and whether it hides from capture.</summary>
     sealed class Place
     {
-        public string Level = "bar", Corner = "tr", Screen = "";
+        public string Level = "bar", Small = "icon", Corner = "tr", Screen = "";
         public int Dx = 16, Dy = 16;
         public bool Exclude = true;
         readonly string file;
 
         public Place(string home) { file = Path.Combine(home, "overlay.json"); }
+
+        /// <summary>Nobody has placed it yet: this is the first time it opens.</summary>
+        public bool New { get { return !File.Exists(file); } }
 
         public void Load()
         {
@@ -194,6 +198,7 @@ namespace Chaser.Overlay
             {
                 var value = Json.Object(File.ReadAllText(file, Encoding.UTF8));
                 if (Array.IndexOf(Window.Levels, Json.Text(value, "level")) >= 0) Level = Json.Text(value, "level");
+                if (Window.IsSmall(Json.Text(value, "small"))) Small = Json.Text(value, "small");
                 if (Array.IndexOf(new[] { "tr", "tl", "br", "bl" }, Json.Text(value, "corner")) >= 0) Corner = Json.Text(value, "corner");
                 Screen = Json.Text(value, "screen");
                 Dx = Math.Max(0, Json.Number(value, "dx", 16));
@@ -210,7 +215,7 @@ namespace Chaser.Overlay
             {
                 string temporary = file + ".new";
                 File.WriteAllText(temporary, Json.Write(new Dictionary<string, object> {
-                    { "level", Level }, { "corner", Corner }, { "screen", Screen }, { "dx", Dx }, { "dy", Dy }, { "exclude", Exclude } }), new UTF8Encoding(false));
+                    { "level", Level }, { "small", Small }, { "corner", Corner }, { "screen", Screen }, { "dx", Dx }, { "dy", Dy }, { "exclude", Exclude } }), new UTF8Encoding(false));
                 if (File.Exists(file)) File.Replace(temporary, file, null); else File.Move(temporary, file);
             }
             catch (IOException) { }
@@ -311,7 +316,9 @@ namespace Chaser.Overlay
 
     sealed class Window : Form
     {
-        public static readonly string[] Levels = { "icon", "bar", "panel", "full" };
+        // Two of them are small: a head in a box that goes anywhere, and a tab on the side of the screen.
+        public static readonly string[] Levels = { "icon", "side", "bar", "panel", "full" };
+        public static bool IsSmall(string which) { return which == "icon" || which == "side"; }
         const int HotSummon = 1, HotTalk = 4, HotCancel = 9;
         const string OwnLink = "https://chaser.invalid/";  // links on our own notes; they never leave this program: see NavigationStarting
         static readonly Color Ink = Color.FromArgb(18, 59, 49);
@@ -328,7 +335,7 @@ namespace Chaser.Overlay
         readonly Native.WinEvent onForeground;
         readonly Icon baseIcon;
         IntPtr hook, before;
-        string level = "bar", beforeSummon = "bar", yieldedFrom, tone = "idle", badge = "", reason = "", noted = "";
+        string level = "bar", beforeSummon = "bar", yieldedFrom, peekedFrom, tone = "idle", badge = "", reason = "", noted = "";
         bool viewing, pageReady, contact, connecting, startNext, quitting, hiddenByPerson, hiddenForPresentation, shown, told;
         int waiting = -1, misses, talkKey;
         uint talkMods;
@@ -336,13 +343,14 @@ namespace Chaser.Overlay
         HashSet<string> needing = new HashSet<string>(), ended = new HashSet<string>();
         Point grab;
         DateTime nextTry = DateTime.MinValue;
-        ToolStripMenuItem excludeItem, waitingItem;
+        ToolStripMenuItem excludeItem, waitingItem, startItem;
 
         public Window(Options options)
         {
             this.options = options;
             Directory.CreateDirectory(options.Home);
             place = new Place(options.Home);
+            if (options.Portable && place.New) place.Level = "panel";  // the first thing a new person sees is the welcome, not a bar
             place.Load();
             service = new Service(options);
             level = options.Level != null && Array.IndexOf(Levels, options.Level) >= 0 ? options.Level : place.Level;
@@ -517,8 +525,8 @@ namespace Chaser.Overlay
             if (view.CoreWebView2 == null || pageReady || noted == text) return;
             noted = text;
             view.CoreWebView2.NavigateToString("<!doctype html><meta charset=utf-8><style>html{color-scheme:dark}body{margin:0;height:100vh;display:flex;align-items:center;gap:10px;box-sizing:border-box;padding:0 10px 0 16px;" +
-                "background:#070b14;color:#f4f1ea;font:13px/1.4 'Segoe UI Variable Text','Segoe UI',sans-serif;box-shadow:inset 2px 0 0 #f0b45a;overflow:hidden;cursor:default;user-select:none}p{margin:0;flex:1;max-width:60ch}a{flex:none;color:#aeb6c6;text-decoration:none;" +
-                "width:28px;height:28px;display:grid;place-items:center;border-radius:6px;font-size:15px}a:hover,a:focus-visible{background:#1b2436;color:#fff}a.go{width:auto;padding:0 12px;background:#f0b45a;color:#1b1305;font-weight:600;font-size:13px}" +
+                "background:#123b31;color:#f8f2e2;font:13px/1.4 'Segoe UI Variable Text','Segoe UI',sans-serif;box-shadow:inset 2px 0 0 #f0b45a;overflow:hidden;cursor:default;user-select:none}p{margin:0;flex:1;max-width:60ch}a{flex:none;color:#c9d6cd;text-decoration:none;" +
+                "width:28px;height:28px;display:grid;place-items:center;border-radius:6px;font-size:15px}a:hover,a:focus-visible{background:#1c4d41;color:#fff}a.go{width:auto;padding:0 12px;background:#f0b45a;color:#1b1305;font-weight:600;font-size:13px}" +
                 "a.go:hover{background:#ffc876;color:#1b1305}@media(max-width:120px){p,a{display:none}body{justify-content:center;padding:0}body:after{content:'!';font-size:24px;font-weight:700;color:#f0b45a}}</style>" +
                 "<body onmousedown=\"if(!event.target.closest('a')&&event.button==0)location.href='" + OwnLink + "drag'\"><p>" + WebUtility.HtmlEncode(text) + "</p>" +
                 (offerStart ? "<a class=go href=\"" + OwnLink + "start\">Start Chaser</a>" : "") +
@@ -560,7 +568,8 @@ namespace Chaser.Overlay
         Size SizeOf(string which)
         {
             if (viewing) return new Size(1000, 820);
-            if (which == "icon") return new Size(64, 64);
+            if (which == "icon") return new Size(72, 72);
+            if (which == "side") return new Size(46, 112);
             return which == "bar" ? new Size(440, 76) : new Size(440, 640);
         }
 
@@ -578,7 +587,7 @@ namespace Chaser.Overlay
                 Size size = SizeOf(level);
                 w = Math.Min((int)Math.Round(size.Width * scale), area.Width);
                 h = Math.Min((int)Math.Round(size.Height * scale), area.Height);
-                int dx = (int)Math.Round(place.Dx * scale), dy = (int)Math.Round(place.Dy * scale);
+                int dx = level == "side" && !viewing ? 0 : (int)Math.Round(place.Dx * scale), dy = (int)Math.Round(place.Dy * scale);
                 x = place.Corner[1] == 'r' ? area.Right - w - dx : area.Left + dx;
                 y = place.Corner[0] == 't' ? area.Top + dy : area.Bottom - h - dy;
                 x = Math.Max(area.Left, Math.Min(x, area.Right - w));
@@ -602,14 +611,41 @@ namespace Chaser.Overlay
 
         void SetLevel(string wanted, bool keep)
         {
+            if (wanted == "small") wanted = place.Small;
             if (Array.IndexOf(Levels, wanted) < 0) return;
             viewing = false;
             level = wanted;
-            if (keep) { yieldedFrom = null; place.Level = wanted; place.Save(); }
+            if (keep)
+            {
+                yieldedFrom = peekedFrom = null;
+                if (IsSmall(wanted)) place.Small = wanted;
+                place.Level = wanted;
+                place.Save();
+            }
             Arrange();
             if (view.CoreWebView2 != null)
-                view.CoreWebView2.MemoryUsageTargetLevel = wanted == "icon" ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
-            Send(new Dictionary<string, object> { { "type", "level" }, { "level", level } });
+                view.CoreWebView2.MemoryUsageTargetLevel = IsSmall(wanted) ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+            SendLevel();
+        }
+
+        void SendLevel() { Send(new Dictionary<string, object> { { "type", "level" }, { "level", level }, { "small", place.Small }, { "edge", place.Corner[1] == 'r' ? "right" : "left" } }); }
+
+        /// <summary>Small, there's no room for words. When there are some to read it opens to the bar, then goes back.</summary>
+        void Peek(bool on)
+        {
+            if (on)
+            {
+                if (!IsSmall(level)) return;
+                string was = level;
+                SetLevel("bar", false);
+                peekedFrom = was;
+            }
+            else if (peekedFrom != null)
+            {
+                string back = peekedFrom;
+                peekedFrom = null;
+                if (level == "bar") SetLevel(back, false);
+            }
         }
 
         void OnDrag(object sender, EventArgs e)
@@ -637,10 +673,12 @@ namespace Chaser.Overlay
             int dy = (int)Math.Round((bottom ? area.Bottom - rect.Bottom : rect.Top - area.Top) / scale);
             place.Screen = screen.DeviceName;
             place.Corner = (bottom ? "b" : "t") + (right ? "r" : "l");
-            place.Dx = dx < 48 ? 16 : dx;
             place.Dy = dy < 48 ? 16 : dy;
+            // Small and let go against the side of the screen, it becomes a tab there. Pulled away, it's a box again.
+            bool docked = IsSmall(level) && dx <= 6;
+            if (!docked) place.Dx = dx < 48 ? 16 : dx;
             place.Save();
-            Arrange();
+            if (IsSmall(level)) SetLevel(docked ? "side" : "icon", yieldedFrom == null); else Arrange();
         }
 
         // --- Showing, hiding and stepping aside --------------------------------------------------------
@@ -680,27 +718,28 @@ namespace Chaser.Overlay
                 return;
             }
             before = front;
-            beforeSummon = level;
+            beforeSummon = peekedFrom ?? level;
             if (front != IntPtr.Zero && level != "full") { place.Screen = Screen.FromHandle(front).DeviceName; place.Save(); }
-            if (level == "icon" || level == "bar") SetLevel("panel", false);
+            if (IsSmall(level) || level == "bar") SetLevel("panel", false);
             Reveal(true);
             Send(FrontWindow(front));
             Send(new Dictionary<string, object> { { "type", "focus" } });
         }
 
-        /// <summary>The talk keys went down or up. The bar shows that it's listening; the window you're in keeps the keyboard.</summary>
+        /// <summary>The talk keys went down or up. Chaser shows that it's listening at whatever size it is; the window you're in keeps the keyboard.</summary>
+        readonly Stopwatch clock = Stopwatch.StartNew();
+
         void Talk(string what)
         {
             if (what == "down")
             {
-                if (!contact) { Reveal(false); return; }
-                if (level == "icon") SetLevel("bar", false);
+                if (!contact) { Peek(true); Reveal(false); return; }
                 if (!Visible) Reveal(false);
                 IntPtr front = Native.GetForegroundWindow();
                 if (front != Handle) Send(FrontWindow(front));
                 held.Start();
             }
-            Send(new Dictionary<string, object> { { "type", "talk" }, { "what", what } });
+            Send(new Dictionary<string, object> { { "type", "talk" }, { "what", what }, { "at", clock.ElapsedMilliseconds } });  // the page may be busy, so it goes by when you pressed
         }
 
         /// <summary>Esc cancels while you're talking, in whatever app you're in. The rest of the time it's nobody's but that app's.</summary>
@@ -756,7 +795,7 @@ namespace Chaser.Overlay
             else if (!presenting && hiddenForPresentation && !hiddenByPerson) Reveal(false);
 
             bool full = FullScreenHere();
-            if (full && yieldedFrom == null && (level == "bar" || level == "panel") && !viewing) { string was = level; SetLevel("icon", false); yieldedFrom = was; }
+            if (full && yieldedFrom == null && (level == "bar" || level == "panel") && peekedFrom == null && !viewing) { string was = level; SetLevel(place.Small, false); yieldedFrom = was; }
             else if (!full && yieldedFrom != null) { string back = yieldedFrom; yieldedFrom = null; SetLevel(back, false); }
 
             // Another always-on-top window may have covered it. This raises it without taking the keyboard.
@@ -846,7 +885,7 @@ namespace Chaser.Overlay
                 string about = Json.Text(need, "session").Length > 0 ? Json.Text(need, "detail") : Json.Text(need, "title");
                 Tell(fresh == 1 ? who + " needs you" : fresh + " things need you", place.Exclude || about.Length == 0 ? "Open Chaser to answer." : about);
             }
-            else if (end != null && (!Visible || level == "icon")) Tell("Chaser: " + Json.Text(end, "words").ToLowerInvariant(), place.Exclude ? "Open Chaser to read it." : Json.Text(end, "title"));
+            else if (end != null && (!Visible || IsSmall(level))) Tell("Chaser: " + Json.Text(end, "words").ToLowerInvariant(), place.Exclude ? "Open Chaser to read it." : Json.Text(end, "title"));
         }
 
         void Paint(string next)
@@ -893,21 +932,28 @@ namespace Chaser.Overlay
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Open", null, delegate { SetLevel("panel", true); Reveal(true); });
             menu.Items.Add("Fill the screen", null, delegate { SetLevel("full", true); Reveal(true); });
-            menu.Items.Add("Make small", null, delegate { SetLevel("bar", true); Reveal(false); });
-            menu.Items.Add("Just the icon", null, delegate { SetLevel("icon", true); Reveal(false); });
+            menu.Items.Add("Bar", null, delegate { SetLevel("bar", true); Reveal(false); });
+            menu.Items.Add("Small, in a box", null, delegate { SetLevel("icon", true); Reveal(false); });
+            menu.Items.Add("Small, at the side", null, delegate { SetLevel("side", true); Reveal(false); });
             menu.Items.Add("Hide", null, delegate { Conceal(true); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Stop everything Chaser is doing", null, delegate { StopAll(); });
             excludeItem = new ToolStripMenuItem("Leave out of screenshots and screen shares") { Checked = place.Exclude, CheckOnClick = true };
             excludeItem.CheckedChanged += delegate { place.Exclude = excludeItem.Checked; place.Save(); ApplyExclusion(); };
             menu.Items.Add(excludeItem);
+            if (options.Portable)  // elsewhere, whoever installed Chaser decides how it starts
+            {
+                startItem = new ToolStripMenuItem("Open when I sign in to Windows") { Checked = Startup.On, CheckOnClick = true };
+                startItem.CheckedChanged += delegate { if (!Startup.Set(startItem.Checked)) Tell("Windows didn't save that", "Chaser will only open when you open it."); };
+                menu.Items.Add(startItem);
+            }
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Close the overlay", null, delegate { Quit(); });
             tray.ContextMenuStrip = menu;
             tray.Icon = baseIcon;
             tray.Text = "Chaser";
             tray.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { if (Visible) Conceal(true); else Reveal(true); } };
-            tray.BalloonTipClicked += delegate { if (waiting > 0 && (level == "icon" || level == "bar")) SetLevel("panel", false); Reveal(true); };
+            tray.BalloonTipClicked += delegate { if (waiting > 0 && (IsSmall(level) || level == "bar")) SetLevel("panel", false); Reveal(true); };
             tray.Visible = true;
         }
 
@@ -993,7 +1039,7 @@ namespace Chaser.Overlay
             {
                 case "ready":
                     pageReady = true;
-                    Send(new Dictionary<string, object> { { "type", "level" }, { "level", level } });
+                    SendLevel();
                     Send(new Dictionary<string, object> { { "type", "keys" }, { "keys", KeyRows() } });
                     lastPoll = DateTime.MinValue;
                     Poll();
@@ -1002,6 +1048,8 @@ namespace Chaser.Overlay
                 case "view": viewing = Json.Flag(message, "on", false) && level != "full"; Arrange(); break;
                 case "drag": StartDrag(); break;
                 case "hide": Conceal(true); break;
+                case "peek": Peek(Json.Flag(message, "on", false)); break;
+                case "small": if (IsSmall(Json.Text(message, "shape"))) { place.Small = Json.Text(message, "shape"); place.Save(); SendLevel(); } break;
                 case "start": Reach(true); break;
                 case "keys": RereadKeys(); break;
                 case "talking": HoldEscape(Json.Flag(message, "on", false)); break;
@@ -1026,6 +1074,7 @@ namespace Chaser.Overlay
             else if (act == "level") { SetLevel(wanted, true); Reveal(false); }
             else if (act == "capture") { excludeItem.Checked = !Json.Flag(asked, "visible", false); }
             else if (act == "summon") Summon();
+            else if (act == "peek") Peek(Json.Flag(asked, "on", false));
             else if (act == "quit") BeginInvoke((Action)Quit);
             else if (act != "status") return new Dictionary<string, object> { { "ok", false }, { "message", "Unknown command" } };
             Native.RECT rect;
@@ -1073,6 +1122,35 @@ namespace Chaser.Overlay
             tray.Dispose();
             view.Dispose();
             Application.Exit();
+        }
+    }
+
+    /// <summary>Opening when you sign in to Windows: one line of your own account's settings, off until you turn it on.</summary>
+    static class Startup
+    {
+        const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run", Name = "Chaser";
+        static string Line { get { return "\"" + Application.ExecutablePath + "\""; } }
+
+        public static bool On
+        {
+            get
+            {
+                try { using (var key = Registry.CurrentUser.OpenSubKey(Run)) return key != null && string.Equals(key.GetValue(Name) as string, Line, StringComparison.OrdinalIgnoreCase); }
+                catch (System.Security.SecurityException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+            }
+        }
+
+        public static bool Set(bool on)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(Run)) { if (on) key.SetValue(Name, Line); else key.DeleteValue(Name, false); }
+                return true;
+            }
+            catch (System.Security.SecurityException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (IOException) { return false; }
         }
     }
 
@@ -1149,8 +1227,9 @@ namespace Chaser.Overlay
             var images = new List<byte[]>();
             using (var picture = new Bitmap(source))
             {
-                int side = Math.Min(picture.Width, picture.Height);
-                var middle = new Rectangle((picture.Width - side) / 2, (picture.Height - side) / 2, side, side);
+                // Chaser's head, cropped as the page crops it: at 16 pixels the whole figure is only a smudge.
+                int side = (int)(Math.Min(picture.Width, picture.Height) / 1.95);
+                var middle = new Rectangle((int)((picture.Width - side) * 0.53), (int)((picture.Height - side) * 0.12), side, side);
                 foreach (int size in sizes)
                 using (var small = new Bitmap(size, size, PixelFormat.Format32bppArgb))
                 {

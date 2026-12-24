@@ -15,20 +15,25 @@ something waits, and no activity shown without a receipt behind it.
 
 Chaser runs by itself. ChaseOS adds shared governance, more tools and work across several computers.
 
-## One window, four sizes
+## One window, five sizes
 
 | Level | Size | For |
 |---|---|---|
-| Icon | 64 x 64 | Chaser's face and how many things wait |
+| Head in a box | 72 x 72 | Chaser's face, what it's doing, and how many things wait |
+| Tab at the side | 46 x 112 | The same, on the edge of the screen. Drag the box to either side and it becomes this |
 | Bar | 440 x 76 | The state and the question, in one line |
 | Panel | 440 x 640 | Talk, answer, approve |
 | Full | The whole work area | The app: chat in the middle, places to go on the left, and Chaser with what it's using on the right |
 
 - **Always there, never in the way.** It stays above other windows without taking the keyboard. Beside a full-screen
-  app it steps down to its icon, and it hides while Windows is in presentation mode. At full size it's an ordinary
+  app it steps down to its small shape, and it hides while Windows is in presentation mode. At full size it's an ordinary
   window that others can cover.
 - **Reports back quietly.** One notice when something needs you, and one when a task ends while the window is hidden or
-  an icon. The notice doesn't say what it's about unless you've allowed the window in screen shares.
+  small. The notice doesn't say what it's about unless you've allowed the window in screen shares.
+- **You can see what it's doing at its smallest.** Listening, the frame lights up and five bars move with your own voice.
+  Working something out or working, a light runs round the frame. Amber breathes when it needs you, and red means it's stuck.
+- **Words appear only when there are some.** When it has heard you, a small shape opens to the bar, shows what it heard, then
+  goes back.
 - **Where you left it.** Drag it to any corner of any screen. It keeps its corner, and its size follows each screen's scaling.
 - **Left out of screenshots and screen shares** unless you turn that on.
 - **Closing it never stops Chaser.** Every state, including "Chaser stopped answering", can be moved, hidden and closed.
@@ -43,10 +48,11 @@ All can be changed in Settings.
 
 ```
 chaser overlay                 open it (or bring it back)
-chaser overlay icon|bar|panel|full
+chaser overlay icon|side|bar|panel|full
 chaser overlay status          where it is, and which shortcuts it holds
 chaser overlay close
 chaser overlay package FOLDER  a private copy in one folder: Chaser.exe, nothing to install
+chaser overlay release FOLDER  the files people download: the installer, the zip and their checksums
 ```
 
 ## How it looks
@@ -143,7 +149,8 @@ chaser record [--find WORDS | --site SITE | --group file | --check]
 
 ## Talking to it
 
-- **Hold the keys and speak, in any app.** You see the words before they're sent, and `Esc` cancels.
+- **Hold the keys and speak, in any app,** or press the microphone on the bar. You see the words before they're sent. `Esc` or
+  the cross cancels, and the tick finishes.
 - **Your voice can't approve anything.** A yes is always pressed, on the exact action shown.
 - **The microphone is open only while you talk.** Speech becomes words on your computer, and the recording is deleted
   straight after. It uses whisper.cpp or faster-whisper if you have one, or Windows' own dictation, which gets more wrong.
@@ -223,6 +230,29 @@ the browser. The one thing it does by itself is Stop.
 - **A program running as you** can still read what you can read, and could connect to Chaser's own browser window while it's
   open. Sign in there only to the sites you want Chaser to use.
 
+## Choosing how it thinks
+
+The first run asks, and Settings changes it later: ChaseOS Cloud, a key of your own from any listed provider, a model on this
+computer, or a Claude Code sign-in. A key is checked with the provider before it's saved, is kept encrypted for your Windows
+account, and is never shown again. It's used from the next task. With reserves set up, it's used after a restart.
+
+## The download
+
+`chaser overlay release FOLDER --python PYTHON_FOLDER [--sign COMMAND]` makes three files from what's on the computer:
+
+- `Chaser-Setup-VERSION.exe` installs for one person, with no administrator, in `%LOCALAPPDATA%\Programs\Chaser`. It adds a
+  Start menu entry and a line in Windows' list of apps.
+- `Chaser-VERSION-windows-x64.zip` is the same thing as a folder, with nothing to install.
+- `SHA256SUMS.txt` has the sums of both.
+
+**What it refuses.** A Python that isn't signed by the Python Software Foundation, a file that names the computer it was made on,
+and a signing command that leaves no valid signature. A list of what's inside goes in the folder as `SBOM.spdx.json`.
+
+**Updating** unpacks beside the old copy and changes over at the end, so a failure leaves what you had. **Removing** deletes only
+the files it installed. Your settings, memories and work stay unless you tick the box, and then they go to the Recycle Bin.
+
+**A new download can still bring up a Windows warning, signed or not.** Windows builds up trust in a file as people use it.
+
 ## The private copy
 
 `chaser overlay package FOLDER` puts `Chaser.exe`, its own Python and the app in one folder. It uses a settings folder and a
@@ -237,7 +267,9 @@ to anyone.
 - **Frames inside a page** aren't read. Chaser says one is there.
 - **Your own Chrome** is built and untested.
 - **No wake word.** It listens only while you hold or lock the keys.
-- **It doesn't start with Windows.** `chaser gateway install` starts the service at sign-in, not the window.
+- **It doesn't start with Windows** unless you ask. The download can, from its icon by the clock. `chaser gateway install` starts
+  only the service.
+- **It doesn't update itself.** Run a newer installer over the old one.
 - **Windows only.** On a Mac or Linux, `chaser open` gives the same page in a browser.
 - **An app running as administrator** can cover it, and Windows keeps its shortcuts from working there.
 - **Leaving it out of captures relies on Windows.** It doesn't stop a photograph of the screen.

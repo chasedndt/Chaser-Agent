@@ -36,6 +36,12 @@ A private copy (`chaser overlay package`) also includes the Python it was made w
 under the PSF licence in its `python\LICENSE.txt`, which also covers the libraries
 that Python includes. Neither includes the WebView2 Runtime, which is part of Windows.
 
+The Windows download (`chaser overlay release`) is a private copy with an installer.
+Its Python is the Python Software Foundation's own signed build. What's inside, with
+versions, is listed in its `SBOM.spdx.json`: Python and its OpenSSL, SQLite, zlib and
+Expat, Microsoft's WebView2 libraries, and the typefaces below. It has no Python
+packages from anyone else.
+
 ## Bundled assets
 
 - Typefaces: Geist and Geist Mono (`src/chaser_agent/console/fonts/`), © The Geist Project

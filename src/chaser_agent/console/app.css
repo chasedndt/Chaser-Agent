@@ -20,9 +20,6 @@
 #right-toggle .fill { transform-origin: 20.5px 0; }
 body[data-left="icons"] #left-toggle .fill { transform: scaleX(.5); }
 body[data-left="hidden"] #left-toggle .fill, body[data-right="hidden"] #right-toggle .fill { transform: scaleX(0); opacity: 0; }
-/* The meter shows what the microphone really hears, so a dead microphone looks dead. */
-.meter { display: flex; align-items: center; gap: 3px; height: 30px; }
-.meter i { width: 3px; height: 30px; background: var(--live); transform: scaleY(calc(.1 + .9 * var(--v, 0))); transition: transform .08s linear; }
 
 /* --- The stage. Chaser is filmed whole, on a dark floor; the scene behind carries on the same light. --- */
 .stage { position: relative; display: block; overflow: hidden; }

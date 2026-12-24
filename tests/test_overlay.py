@@ -159,11 +159,11 @@ def test_a_message_from_the_page_can_only_move_the_window() -> None:
     """The page talks to the window through a short list of words. None of them runs, reads or approves anything."""
     source = NATIVE.read_text(encoding="utf-8")
     page_words = set(re.findall(r'case "([a-z]+)":', source.split("void OnPage(")[1].split("// --- Commands")[0]))
-    assert page_words == {"ready", "level", "view", "drag", "hide", "start", "keys", "talking"}
+    assert page_words == {"ready", "level", "view", "drag", "hide", "start", "keys", "talking", "peek", "small"}
     note_words = set(re.findall(r'act == "([a-z]+)"', source.split("void OnNote(")[1].split("void StartDrag(")[0]))
     assert note_words == {"start", "hide", "close", "drag"}
     pipe_words = set(re.findall(r'act [!=]= "([a-z]+)"', source.split("> Obey(")[1].split("// --- Windows")[0]))
-    assert pipe_words == {"show", "hide", "toggle", "level", "capture", "summon", "quit", "status"}
+    assert pipe_words == {"show", "hide", "toggle", "level", "capture", "summon", "quit", "status", "peek"}
     assert "AreHostObjectsAllowed = false" in source and "IsInPrivateModeEnabled = true" in source and "AreDevToolsEnabled = false" in source
 
 
@@ -200,6 +200,25 @@ def test_the_page_says_chaser_and_draws_no_pills() -> None:
     for name in ("look.css", "overlay.css", "app.css", "panel.css"):
         style = (CONSOLE / name).read_text(encoding="utf-8")
         assert all(float(size) <= 12 for size in re.findall(r"border-radius:\s*(\d+(?:\.\d+)?)px", style)) and "999" not in style, name
+
+
+def test_every_small_shape_shows_what_chaser_is_doing() -> None:
+    """Small, there are no words: the picture has to say it's listening, working something out, working, stuck or waiting for you."""
+    source, page = NATIVE.read_text(encoding="utf-8"), (CONSOLE / "overlay.js").read_text(encoding="utf-8")
+    style, voice = (CONSOLE / "overlay.css").read_text(encoding="utf-8"), (CONSOLE / "voice.js").read_text(encoding="utf-8")
+    assert 'which == "icon" || which == "side"' in source and "level === 'icon' || level === 'side'" in page
+    named = set(re.findall(r"(\w+): '", page.split("const DOING = {")[1].split("};")[0]))
+    assert named == {"opening", "listening", "reading", "shown", "working", "needs", "blocked", "done"}
+    assert all(f'[data-doing="{name}"]' in style for name in named)
+    assert "feed.waiting && (free ||" in page  # what needs you is never hidden behind "finished"
+    faces = set(re.findall(r"'([a-z-]+)'", page.split("now !== told && {")[1].split("}")[0]))
+    assert faces == {"awaiting-approval", "tracking", "dormant"} and all((builder.PICTURE.parent / f"{name}.mp4").is_file() for name in faces)
+    # Holding the keys keeps the shape it was in: no jump to another size before it can listen.
+    talk = source.split("void Talk(string what)")[1].split("void HoldEscape(")[0]
+    assert "SetLevel(" not in talk and "if (!contact) { Peek(true);" in talk
+    # The bars are drawn from the microphone itself, and there's always a way to cancel on screen.
+    assert "await new Promise((heard, reject)" in voice.split("async function opened(")[1].split("async function listen(")[0]  # "Listening" waits for sound
+    assert "meter(Math.sqrt(" in voice and "'--level', level" in voice and "$('talk-cancel').hidden = false" in voice
 
 
 @windows_only

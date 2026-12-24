@@ -24,7 +24,7 @@ from chaser_agent.overlay import build as builder
 
 APP_FOLDER = "overlay-app"
 EXE_ENV = "CHASER_OVERLAY_EXE"
-LEVELS = ("icon", "bar", "panel", "full")
+LEVELS = ("icon", "side", "bar", "panel", "full")
 START_WAIT = 180  # a busy computer can take over a minute to start the service, and the window says so meanwhile
 
 

@@ -78,6 +78,13 @@ def _run(command: list[str]) -> None:
         raise CannotBuild(f"The overlay didn't compile:\n{(done.stdout or done.stderr).strip()[:4000]}")
 
 
+def icon(work: Path, program: Path, picture: Path = PICTURE) -> Path:
+    """Chaser's head, as a Windows icon in every size. The program draws it from the approved picture."""
+    made = work / "chaser.ico"
+    _run([str(program), "--make-icon", str(picture), str(made)])
+    return made
+
+
 def build(target: Path, *, webview2: Path | None = None, picture: Path = PICTURE) -> Path:
     """Compile the overlay into `target`, with the libraries it needs beside it. Returns the program."""
     if os.name != "nt":
@@ -93,9 +100,7 @@ def build(target: Path, *, webview2: Path | None = None, picture: Path = PICTURE
                    *(f"/reference:{work / name}" for name in MANAGED), str(NATIVE / "ChaserOverlay.cs")]
         _run(command)
         if picture.is_file():  # the first build draws the icon the second one carries
-            icon = work / "chaser.ico"
-            _run([str(work / EXE), "--make-icon", str(picture), str(icon)])
-            _run([*command[:-1], f"/win32icon:{icon}", command[-1]])
+            _run([*command[:-1], f"/win32icon:{icon(work, work / EXE, picture)}", command[-1]])
         for name in (*needed, EXE):
             shutil.copy2(work / name, target / name)
     shutil.copy2(NATIVE / LICENCE, target / LICENCE)  # Microsoft's terms ask for it beside the libraries

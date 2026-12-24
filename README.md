@@ -4,6 +4,14 @@
 
 ![Chaser Agent canonical identity](brand/chaser-agent/releases/v1.0.0/public-identity/chaser-agent_github-readme-hero_1600x900.webp)
 
+## Get it for Windows
+
+Download `Chaser-Setup` from [Releases](https://github.com/chasedndt/Chaser-Agent/releases) and open it. It's free, needs no account and no administrator, and installs for you only. Choose how it thinks, then hold `Ctrl+Alt+Shift+Space` and talk. There's a zip too, if you'd rather not install anything.
+
+Windows may say it doesn't recognise a new download. Check that the publisher shown is John Idowu, or compare the file with `SHA256SUMS.txt`. Windows 10 or 11, 64-bit.
+
+## Or run it from source
+
 ```bash
 pip install .                 # from a clone of this repository; Python 3.11+ (Windows first)
 chaser onboard                # checks, where it keeps its work, how it thinks, your name, start
@@ -53,7 +61,8 @@ WhatsApp and Microsoft Teams are next; both need a hosted relay, because their o
 
 ## On your desktop (Windows)
 
-`chaser overlay` opens Chaser as a full app, or as a small window over whatever you're doing: a panel, a bar or an icon.
+`chaser overlay` opens Chaser as a full app, or as a small window over whatever you're doing: a panel, a bar, a head in a box or a tab at the side.
+- **You can see it listening and working** at any size: bars that move with your voice, and a light that runs round its frame.
 - **Hold `Ctrl+Alt+Shift+Space` and talk,** in any app. You see the words before they're sent, and Chaser can answer aloud. Your voice can start work, but never approve an action.
 - **It works in web pages** in a browser window of its own, so your mouse and tabs stay yours. It asks before a site that's new to the task, and every time before it sends, buys, posts or deletes. It never types a password or a card number.
 - **You can see its memory.** Chaser suggests, you keep, change or delete, and each task shows which memories it used and why.
@@ -77,11 +86,11 @@ The same in the terminal: `chaser memory`, `chaser sites` and `chaser record`. H
 | MCP servers | stdio and Streamable HTTP, tools only. Allowlisted per server; tools that act ask before every call. See [MCP client](docs/05_Runtime_Adapters/MCP-Client.md). |
 | Other desktop apps (mouse and keyboard) | Not yet. |
 | Outcome scorecard (which model your accepted work favours) | Runs in ChaseOS. Not yet in this build. |
-| Installers | None published yet. The private copy you make yourself isn't signed. |
+| Installer | Windows only. It doesn't update itself yet. |
 
 More: [setup and every command](docs/01_Product/Chaser-Agent-Setup-and-Onboarding.md) · [the agent loop](docs/01_Product/Chaser-Agent-Agent-Loop.md) · [security policy](SECURITY.md) · [contributing](CONTRIBUTING.md)
 
-Chaser runs on its own, and works best with [ChaseOS](https://chaseos.ai/chaser-agent).
+Chaser runs on its own. If you use more than one AI, we recommend [ChaseOS](https://chaseos.ai/chaser-agent): it sits on your own computer, gives each of them your work to start from, and asks before anything is sent or bought.
 
 ---
 

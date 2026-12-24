@@ -27,7 +27,9 @@ if (typeof registerProcessor === 'function') {
     const NEW_ENOUGH_MS = 20000;
     const OPEN_MS = 20000;  // a microphone that hasn't opened by now is treated as stuck
     const VOICE_KEY = 'chaser-voice';
-    const bars = [...$('meter').children];
+    const WAVE = 34;  // how many bars of your voice the wave shows
+    const wave = Array.from({ length: WAVE }, () => { const bar = el('i'); $('wave').append(bar); return bar; });
+    const signal = [...$('signal').children];
 
     let hud = null;
     let ears = null;  // what the service can listen and speak with
@@ -45,20 +47,42 @@ if (typeof registerProcessor === 'function') {
 
     const chord = () => (ears && ears.keys) || '';
 
-    function show(name, line, tone) { hud.top({ state: name, now: line, tone: tone || 'live', motion: state === 'reading' ? 'compiling' : state === 'shown' ? 'approved' : 'tracking' }); $('meter').hidden = state !== 'listening'; $('mic').classList.toggle('on', state === 'listening'); }
+    // `doing` is what Chaser's picture shows at every size: opening, listening, reading or shown.
+    function show(name, line, tone) {
+      hud.top({ state: name, now: line, tone: tone || 'live', doing: state, hint: state !== 'listening' ? '' : locked ? 'Press the tick to finish' : 'Let go to finish', motion: state === 'reading' ? 'compiling' : state === 'shown' ? 'approved' : 'tracking' });
+      $('mic').classList.toggle('on', state === 'listening');
+      $('talk-cancel').hidden = false;
+      $('talk-done').hidden = !(state === 'shown' || (state === 'listening' && locked));
+      const words2 = state === 'shown' ? 'Send it' : 'Done talking';
+      $('talk-done').setAttribute('aria-label', words2);
+      $('talk-done').title = words2;
+    }
+
+    // Something short to say when nobody's talking. Small, Chaser opens up to say it and goes back.
+    function mention(line, ms) {
+      hud.top(line);
+      hud.peek(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (state === 'off') { hud.top(null); hud.peek(false); } }, ms);
+    }
 
     function off() {
       state = 'off';
       locked = false;
       clearTimeout(timer);
       clearTimeout(limit);
-      $('meter').hidden = true;
+      cancelAnimationFrame(drawing);
+      level = 0;
+      document.body.style.setProperty('--level', '0');
       $('mic').classList.remove('on');
+      $('talk-cancel').hidden = true;
+      $('talk-done').hidden = true;
       hud.top(null);
+      hud.peek(false);
       hud.talking(false);
     }
 
-    function fail(message) { off(); hud.top({ state: 'Didn\'t catch that', now: message, tone: 'blocked', motion: 'uncertain' }); timer = setTimeout(() => state === 'off' && hud.top(null), 6000); }
+    function fail(message) { off(); mention({ state: 'Didn\'t catch that', now: message, tone: 'blocked', doing: 'blocked', motion: 'uncertain' }, 6000); }
 
     // The sound thread takes a moment to start, so it's made once and kept asleep. It holds no microphone, and hears
     // nothing until one is opened. Without this the first word would be lost.
@@ -104,6 +128,11 @@ if (typeof registerProcessor === 'function') {
         found.node = new AudioWorkletNode(context, 'chaser-ears', { numberOfOutputs: 0 });
         found.source = context.createMediaStreamSource(found.stream);
         found.source.connect(found.node);
+        // Open isn't the same as hearing: it's only listening once sound arrives, or your first word would go missing.
+        await new Promise((heard, reject) => {
+          const late = setTimeout(() => reject(new Error('slow')), OPEN_MS);
+          found.node.port.onmessage = (event) => { found.parts.push(event.data); found.size += event.data.length; clearTimeout(late); heard(); };
+        });
         return found;
       } catch (error) { shut(found); throw error; }
     }
@@ -115,7 +144,7 @@ if (typeof registerProcessor === 'function') {
       state = 'opening';
       hud.talking(true);
       show('One moment', 'Opening the microphone');
-      timer = setTimeout(() => { if (mine === turn && state === 'opening') show('One moment', 'Still opening the microphone. This computer is busy'); }, 3000);
+      timer = setTimeout(() => { if (mine === turn && state === 'opening') { show('One moment', 'Still opening the microphone. This computer is busy'); hud.peek(true); } }, 3000);
       let found;
       try { found = await open(true); } catch (error) {
         if (mine === turn) fail(why(error));
@@ -132,7 +161,9 @@ if (typeof registerProcessor === 'function') {
       clearTimeout(timer);
       sound = found;
       state = 'listening';
+      hud.peek(false);
       say();
+      draw();
       limit = setTimeout(finish, ((ears && ears.longest) || 120) * 1000);
       if (!downAt && !locked) finish();  // let go while it was opening
     }
@@ -140,9 +171,24 @@ if (typeof registerProcessor === 'function') {
     const say = () => show('Listening', locked ? `Press ${chord() || 'the microphone'} when you're done, or Esc to cancel` : 'Let go when you\'re done, or Esc to cancel');
 
     let level = 0;
-    function meter(loud) {
-      level = Math.max(Math.min(1, loud * 9), level * 0.86);
-      bars.forEach((bar, at) => bar.style.setProperty('--v', String(Math.min(1, level * [0.55, 0.85, 1, 0.8, 0.5][at]))));
+    let heardNow = 0;
+    let drawing = 0;
+    let steppedAt = 0;
+    const past = Array(WAVE).fill(0);
+    // The loudest sound since the last frame. What you see is what the microphone hears, so a dead one looks dead.
+    function meter(loud) { heardNow = Math.max(heardNow, Math.min(1, loud * 9)); }
+    function draw(at) {
+      if (state !== 'listening') return;
+      drawing = requestAnimationFrame(draw);
+      level = Math.max(heardNow, level * 0.88);
+      document.body.style.setProperty('--level', level.toFixed(3));
+      signal.forEach((bar, place) => bar.style.setProperty('--v', String(Math.min(1, level * [0.5, 0.8, 1, 0.75, 0.45][place]))));
+      if (!at || at - steppedAt < 55) return;
+      steppedAt = at;
+      past.push(level);
+      past.shift();
+      heardNow = 0;
+      wave.forEach((bar, place) => bar.style.setProperty('--v', past[place].toFixed(3)));
     }
 
     function shut(found) {
@@ -201,6 +247,7 @@ if (typeof registerProcessor === 'function') {
     function confirm(text) {
       words = text;
       state = 'shown';
+      hud.peek(true);
       const wait = ears && ears.send_after;
       show(wait ? 'Sending' : 'Press Enter to send', `“${text}”`);
       if (hud.asking() === 'approval') { edit('Your voice can\'t say yes to an action. Press Yes or No on the card, or send this afterwards.'); return; }
@@ -230,9 +277,9 @@ if (typeof registerProcessor === 'function') {
 
     // --- The keys: hold to talk, or tap twice to keep listening. ---
 
-    function talk(what) {
+    // `now` is when the keys moved, by the window's own clock. Opening a microphone can hold this page up for longer than a tap lasts.
+    function talk(what, now = performance.now()) {
       if (what === 'cancel') { cancel(); return; }
-      const now = performance.now();
       if (what === 'down') {
         downAt = now;
         if (state === 'listening' && locked) { finish(); downAt = 0; return; }
@@ -246,7 +293,7 @@ if (typeof registerProcessor === 'function') {
       if (held >= TAP_MS) { finish(); return; }
       if (now - tapAt < AGAIN_MS + TAP_MS) { locked = true; tapAt = 0; if (state === 'listening') say(); return; }
       tapAt = now;
-      setTimeout(() => { if (!locked && !downAt && (state === 'listening' || state === 'opening')) { cancel(); hud.top({ state: 'Hold to talk', now: `Hold ${chord()} while you speak, or tap twice to keep listening`, tone: 'live' }); timer = setTimeout(() => state === 'off' && hud.top(null), 4000); } }, AGAIN_MS);
+      setTimeout(() => { if (!locked && !downAt && (state === 'listening' || state === 'opening')) { cancel(); mention({ state: 'Hold to talk', now: `Hold ${chord()} while you speak, or tap twice to keep listening`, tone: 'live' }, 4000); } }, AGAIN_MS);
     }
 
     function press() {
@@ -254,6 +301,22 @@ if (typeof registerProcessor === 'function') {
       if (state !== 'off') { cancel(); return; }
       locked = true;
       listen();
+    }
+
+    // The microphone on the bar works both ways: press it and talk, or hold it while you talk.
+    function barMic(event) {
+      if (event.button) return;
+      if (state !== 'off') { press(); return; }
+      const from = event.timeStamp;
+      downAt = from;
+      listen();
+      window.addEventListener('pointerup', (up) => {
+        downAt = 0;
+        if (state !== 'listening' && state !== 'opening') return;
+        if (up.timeStamp - from >= TAP_MS) { if (state === 'listening') finish(); return; }
+        locked = true;
+        if (state === 'listening') say();
+      }, { once: true });
     }
 
     // --- Speaking. The voices Windows already has, or a program you named. ---
@@ -295,8 +358,10 @@ if (typeof registerProcessor === 'function') {
 
     function finished(id, text, at) {
       const wanted = ears && (ears.speaks === 'always' || (ears.speaks === 'asked' && asked.has(id)));
+      const fresh = text && Date.now() - Date.parse(at) < NEW_ENOUGH_MS && state === 'off';
+      if (fresh && asked.has(id) && hud.small()) mention({ state: 'Done', now: plain(text).slice(0, 180), tone: 'done', doing: 'done', motion: 'complete' }, 9000);
       asked.delete(id);
-      if (wanted && text && Date.now() - Date.parse(at) < NEW_ENOUGH_MS && state === 'off') speak(text).catch(() => {});
+      if (wanted && fresh) speak(text).catch(() => {});
     }
 
     // --- Settings. ---
@@ -304,7 +369,7 @@ if (typeof registerProcessor === 'function') {
     function settings(body, setup) {
       body.append(el('h3', '', 'Talking to Chaser'));
       if (!ears) { body.append(el('p', 'hint', 'Loading…')); return; }
-      body.append(el('p', 'hint', `Hold ${chord() || 'the talk keys'} in any app and speak. Tap them twice to keep listening, and press Esc to cancel. You see what Chaser heard before it's sent.`));
+      body.append(el('p', 'hint', `Hold ${chord() || 'the talk keys'} in any app and speak. Chaser's picture lights up and moves with your voice while it's listening. Tap the keys twice to keep listening, and press Esc to cancel. You see what Chaser heard before it's sent.`));
       const hears = el('div', 'item');
       const line = el('div', 'words');
       line.append(el('b', '', `Listens with ${ears.hears_with_label}`), el('small', '', ears.basic ? 'This gets more words wrong than whisper.cpp. Install Opus Vela Voice, or name whisper.cpp in settings.json, and Chaser uses it.' : 'What you say is turned into words on this computer, and the recording is deleted straight after.'));
@@ -357,6 +422,10 @@ if (typeof registerProcessor === 'function') {
       begin(controls) {
         hud = controls;
         $('mic').addEventListener('click', press);
+        $('bar-mic').addEventListener('pointerdown', barMic);
+        $('bar-mic').addEventListener('click', (event) => { if (!event.detail) press(); });  // from the keyboard
+        $('talk-cancel').addEventListener('click', cancel);
+        $('talk-done').addEventListener('click', () => { if (state === 'shown') send(); else finish(); });
         // On the window, so while you're talking Esc and Enter come here first. The rest of the page uses them to close things and to send.
         window.addEventListener('keydown', (event) => {
           if (state === 'off') return;
@@ -365,7 +434,7 @@ if (typeof registerProcessor === 'function') {
         if ('speechSynthesis' in window) speechSynthesis.getVoices();  // the first call only starts them loading
         // An ordinary browser won't start any sound until you've pressed something. Chaser's own window may.
         if (window.chrome && window.chrome.webview) warm().catch(() => {}); else document.addEventListener('pointerdown', () => { warm().catch(() => {}); }, { once: true });
-        hud.api('/v1/agent/voice').then((value) => { ears = { ...value, keys: (ears && ears.keys) || controls.keys() }; $('mic').hidden = !value.hears_with || !navigator.mediaDevices; }).catch(() => {});
+        hud.api('/v1/agent/voice').then((value) => { ears = { ...value, keys: (ears && ears.keys) || controls.keys() }; $('mic').hidden = $('bar-mic').hidden = !value.hears_with || !navigator.mediaDevices; }).catch(() => {});
       },
     };
   })();

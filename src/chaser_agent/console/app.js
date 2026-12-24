@@ -137,7 +137,7 @@
 
   function setMotion(name) {
     lastMotion = name;
-    look.stage.show((over && over.motion) || name);
+    overlay.face((over && over.motion) || name);
   }
 
   // Which page is showing, so the layout and the stage can follow: the start page, a task, or one of the other places.
@@ -171,8 +171,8 @@
     $('state-text').textContent = line.state;
     $('now').textContent = line.now;
     $('now').title = line.now;
-    $('meta').textContent = over ? '' : top.meta;
-    overlay.says(line.state, over ? line.now : top.meta);
+    $('meta').textContent = over ? over.hint || '' : top.meta;
+    overlay.says(line.state, over ? line.now : top.meta, line.doing || { live: 'working', human: 'needs', blocked: 'blocked', done: 'done' }[line.tone] || 'idle');
     heroState.replaceChildren(el('b', '', line.state), document.createTextNode(line.now ? `  ${line.now}` : ''));
     $('meta').title = over ? '' : top.meta;
   }
@@ -588,7 +588,7 @@
     const usable = (routes || []).filter((route) => route.available && route.connected !== false);
     box.hidden = usable.length > 0 || !routes || !routes.length;
     if (box.hidden) return;
-    box.textContent = 'Chaser has no way to think yet. Add a ChaseOS Cloud key in Settings, or sign in to Claude Code.';
+    box.textContent = 'Chaser needs an AI to think with. Choose one: your own key, a model on this computer, or ChaseOS Cloud.';
     box.title = routes.map((route) => `${route.label}: ${route.reason || 'not available'}`).join('\n');
   }
 
@@ -804,6 +804,7 @@
     body.replaceChildren();
     if (!setup) { body.append(el('p', 'hint', 'Loading…')); return; }
     ({ key: keyTab, you: youTab, memory: memoryTab, look: lookTab, shortcuts: shortcutsTab, checks: checksTab, voice: (box) => voice.settings(box, renderSettings), about: aboutTab })[settingsTab](body);
+    if (guiding && settingsTab === GUIDE[GUIDE.length - 1][0]) body.append(aboutChaseOS());
     const foot = $('settings-foot');
     foot.hidden = !guiding;
     if (guiding) {
@@ -821,59 +822,131 @@
     }
   }
 
+  // What Chaser thinks with. The list is the service's own; a key goes in, is checked with its provider, and never comes back.
+  let thinking = null;
+  let choosing = '';  // the provider whose row is open
+  let models = null;  // its models, once it has answered and wants one named
+
   function keyTab(body) {
-    const key = setup.key;
-    body.append(
-      el('p', 'big', 'What should Chaser think with?'),
-      el('p', 'hint', 'If Claude Code is installed and signed in, Chaser can use it for tasks you type. For work it does on its own it uses ChaseOS Cloud, paid for in credits on your account.'),
-      key.in_use ? dot('ok', KEY_SOURCE[key.source] || KEY_SOURCE.saved)
-        : dot('warn', key.saved ? 'Saved. Chaser uses it the next time it starts.' : 'No ChaseOS Cloud key yet.'),
-    );
-    const form = el('form', 'field');
-    const input = el('input');
-    input.type = 'password';
-    input.autocomplete = 'off';
-    input.spellcheck = false;
-    const has = key.in_use || key.saved;
-    input.placeholder = has ? 'Paste a new key to replace it' : 'Paste your ChaseOS Cloud key';
-    input.setAttribute('aria-label', 'ChaseOS Cloud key');
-    const save = el('button', 'main', has ? 'Replace' : 'Save key');
+    body.append(el('p', 'big', 'What should Chaser think with?'),
+      el('p', 'hint', 'Chaser brings no AI of its own. Use one you already have, one that runs on this computer, or ChaseOS Cloud. You can change it any time.'));
+    const now = el('div');
+    const list = el('div', 'thinkers');
+    body.append(now, list, el('p', 'hint small', 'Keys are encrypted for your Windows account and never shown again.'));
+    const draw = () => {
+      const chosen = thinking.providers.find((row) => row.id === thinking.chosen);
+      now.replaceChildren(chosen ? dot('ok', `Thinking with ${chosen.label}${thinking.model ? `, ${thinking.model}` : ''}`)
+        : setup.key.in_use ? dot('ok', `Thinking with ChaseOS Cloud. ${KEY_SOURCE[setup.key.source] || ''}`) : dot('info', 'Nothing chosen yet.'));
+      list.replaceChildren(...['Recommended', 'Bring your own key', 'On this computer', 'Advanced'].flatMap((name) => {
+        const rows = thinking.providers.filter((row) => row.group === name);
+        return rows.length ? [el('h3', 'rail-title', name), ...rows.map((row) => thinkerRow(row, draw))] : [];
+      }));
+    };
+    const load = () => api('/v1/agent/setup/thinking').then((value) => { thinking = value; if (settingsTab === 'key') draw(); });
+    if (thinking) draw(); else now.append(el('p', 'hint', 'Looking at what this computer has…'));
+    load().catch((error) => { now.replaceChildren(el('p', 'result fail', error.message)); });
+  }
+
+  function thinkerState(row) {
+    if (row.id === thinking.chosen) return ['on', 'In use'];
+    if (row.id === 'chaseos-cloud' ? setup.key.saved || setup.key.in_use : row.saved) return ['', 'Key saved'];
+    if (row.here) return ['', 'Found here'];
+    return row.here === false ? ['off', 'Not found here'] : ['', ''];
+  }
+
+  function thinkerRow(row, draw) {
+    const box = el('div', `thinker${choosing === row.id ? ' open' : ''}`);
+    const [look1, state] = thinkerState(row);
+    const head = button('', '', () => { choosing = choosing === row.id ? '' : row.id; models = null; removeArmed = false; draw(); });
+    head.setAttribute('aria-expanded', String(choosing === row.id));
+    head.append(el('b', '', row.label), el('small', `state ${look1}`, state), el('small', 'blurb', row.blurb.replace(/^Recommended\. /, '')));
+    box.append(head);
+    if (choosing === row.id) box.append(thinkerForm(row, draw));
+    return box;
+  }
+
+  function thinkerForm(row, draw) {
+    const cloud = row.id === 'chaseos-cloud';
+    const saved = cloud ? setup.key.saved || setup.key.in_use : row.saved;
+    const form = el('form', 'thinker-form');
+    const field = (kind, label, hint) => {
+      const input = el('input');
+      input.type = kind;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.placeholder = hint;
+      input.setAttribute('aria-label', label);
+      form.append(input);
+      return input;
+    };
+    const address = row.asks_address ? field('text', 'Address', 'https://… up to /v1') : null;
+    if (address) address.value = thinking.address || '';
+    const key = row.needs_key && !models ? field('password', `${row.label} key`, saved ? 'Paste a new key to replace the saved one' : `Paste your ${row.label} key${row.asks_address ? ', if it needs one' : ''}`) : null;
+    let model = null;
+    if (models) {
+      model = field('text', 'Model', 'Type or pick a model');
+      const names = el('datalist');
+      names.id = 'model-names';
+      names.append(...models.map((name) => { const option = el('option'); option.value = name; return option; }));
+      model.setAttribute('list', names.id);
+      form.append(names);
+    }
+    const save = el('button', 'main', models ? 'Use this model' : row.id === thinking.chosen ? 'Check and save' : 'Use this');
     save.type = 'submit';
-    form.append(input, save);
+    const line = el('div', 'thinker-acts');
+    line.append(save);
+    if (row.keys_page && row.needs_key && !models) {
+      const get = el('a', '', 'Get a key');
+      get.href = cloud ? 'https://chaseos.ai/account' : row.keys_page;
+      get.target = '_blank';
+      get.rel = 'noopener';
+      line.append(get);
+    }
+    if (row.id === thinking.chosen && !cloud && !models && row.group !== 'Advanced') line.append(button('link', 'Change model', () => send1('?')));
+    if (cloud ? setup.key.saved : row.saved) {
+      line.append(button('link danger', removeArmed ? 'Press again to remove the key' : 'Remove the key', async () => {
+        if (!removeArmed) { removeArmed = true; draw(); return; }
+        removeArmed = false;
+        try {
+          if (cloud) setup.key = (await api('/v1/agent/setup/key/remove', {})).key;
+          else await api('/v1/agent/setup/thinking/forget', { provider: row.id });
+          await fresh();
+        } catch (error) { report(error); }
+      }));
+    }
     const result = el('p', 'result');
     result.setAttribute('role', 'status');
-    form.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const value = input.value.trim();
-      input.value = '';
-      if (!value) { input.focus(); return; }
+    form.append(line, result);
+    const fresh = async () => { thinking = await api('/v1/agent/setup/thinking'); if (settingsTab === 'key') draw(); refreshStatus().catch(() => {}); };
+    async function send1(wantsModels) {
+      const typed = key ? key.value.trim() : '';
+      if (key) key.value = '';
       save.disabled = true;
       result.className = 'result';
-      result.textContent = 'Checking the key with ChaseOS Cloud…';
+      result.textContent = row.needs_key ? `Checking with ${row.label}…` : 'Checking…';
       try {
-        const reply = await api('/v1/agent/setup/key', { key: value });
-        setup.key = reply.key;
-        const credits = reply.check && typeof reply.check.credits === 'number' ? ` ${Math.round(reply.check.credits).toLocaleString()} credits left.` : '';
-        const note = reply.check && reply.check.ok === false ? ` ${reply.check.reason}` : '';
-        renderSettings();
-        const shown = $('settings-body').querySelector('.result');
-        shown.className = 'result ok';
-        shown.textContent = `${reply.key.in_use ? 'Saved. Chaser is using it now.' : 'Saved. Chaser uses it the next time it starts.'}${credits}${note}`;
-        refreshStatus().catch(() => {});
+        let credits = '';
+        if (cloud && typed) {
+          const reply = await api('/v1/agent/setup/key', { key: typed });
+          setup.key = reply.key;
+          if (reply.check && typeof reply.check.credits === 'number') credits = ` ${Math.round(reply.check.credits).toLocaleString()} credits left.`;
+          else if (reply.check && reply.check.ok === false) credits = ` ${reply.check.reason}`;
+        }
+        const reply = await api('/v1/agent/setup/thinking', { provider: row.id, ...(typed && !cloud ? { key: typed } : {}), ...(address && address.value.trim() ? { base_url: address.value.trim() } : {}), ...(model ? { model: model.value.trim() } : {}) });
+        if (!reply.chosen || wantsModels) { models = reply.models; await fresh(); const box = $('settings-body').querySelector('.thinker-form input'); if (box) box.focus(); return; }
+        choosing = '';
+        models = null;
+        await fresh();
+        const said = $('settings-body').querySelector('.dot span');
+        if (said) said.textContent += `.${credits} ${reply.live ? 'Ready.' : 'Restart Chaser to use it.'}`;
       } catch (error) {
         save.disabled = false;
         result.className = 'result fail';
         result.textContent = error.message;
       }
-    });
-    body.append(form, result, el('p', 'hint small', 'The key is encrypted for your Windows account and never shown again.'));
-    if (key.saved) {
-      body.append(button('link danger', removeArmed ? 'Press again to remove the key' : 'Remove the saved key', async () => {
-        if (!removeArmed) { removeArmed = true; renderSettings(); return; }
-        removeArmed = false;
-        try { setup.key = (await api('/v1/agent/setup/key/remove', {})).key; renderSettings(); refreshStatus().catch(() => {}); } catch (error) { report(error); }
-      }));
     }
+    form.addEventListener('submit', (event) => { event.preventDefault(); if (model && !model.value.trim()) { model.focus(); return; } send1(''); });
+    return form;
   }
 
   // Who you are, in your own words. Each answer saves when you leave it, and all of them are optional.
@@ -931,6 +1004,7 @@
       item('Follow Windows', 'Grove by day, and Grove at night when Windows is dark.', toggle(now.theme === 'auto', 'Follow Windows', (on) => pickTheme(on ? 'auto' : 'grove'))),
       item('Text size', '', oneOf([['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], now.size, 'Text size', (size) => { look.set({ size }); renderSettings(); })),
       item('Chaser moves', 'It shows what it\'s doing: thinking, looking, asking, finished. Off keeps it still.', toggle(now.motion !== 'off', 'Chaser moves', (on) => { look.set({ motion: on ? 'on' : 'off' }); renderSettings(); })),
+      ...(overlay.hosted ? [item('When it\'s small', 'A head in a box you can put anywhere, or a tab on the side of the screen. Dragging it to the edge or away from it does the same.', oneOf([['icon', 'In a box'], ['side', 'At the side']], overlay.shape(), 'When it\'s small', (value) => { overlay.useShape(value); renderSettings(); }))] : []),
       item('Side panels', 'Drag their edges to size them. Ctrl+B hides the menu and Ctrl+J the task panel.', button('control', 'Usual sizes', look.sides.reset)));
   }
 
@@ -1000,6 +1074,15 @@
   function aboutTab(body) {
     body.append($('about').content.cloneNode(true));
     body.querySelector('.about-version').textContent = version;
+    body.append(aboutChaseOS());
+  }
+
+  // Where Chaser fits in ChaseOS. Someone who already has it isn't told about it again.
+  function aboutChaseOS() {
+    const box = el('section', 'chaseos');
+    if (setup && setup.chaseos_here) box.append(el('h3', '', 'ChaseOS is on this computer'), el('p', '', 'Good to have both. Chaser keeps its own work, keys and memories, and runs with or without it.'));
+    else box.append($('chaseos').content.cloneNode(true));
+    return box;
   }
 
   // --- Drawers and the file viewer. ---
@@ -1048,13 +1131,16 @@
     $('viewer').showModal();
   }
 
+  let missed = 0;
   async function tick() {
     if (polling) return;
     polling = true;
     try {
       await refreshSession();
+      missed = 0;
       if ($('notice').textContent.startsWith('Lost')) $('notice').textContent = '';
     } catch (error) {
+      if ((missed += 1) < 2) return;  // one slow moment isn't lost contact
       setTop({ tone: 'blocked', state: 'Lost contact', meta: '' });
       setNow('Chaser isn\'t answering. It may be restarting.');
       $('notice').textContent = `Lost contact with Chaser: ${error.message}`;
@@ -1114,6 +1200,8 @@
       sound: (path, body) => ask(path, body).then((response) => response.blob()),
       top: (line) => { over = line; drawTop(); setMotion(lastMotion || 'dormant'); },
       talking: overlay.talking,
+      peek: overlay.peek,
+      small: overlay.small,
       asking: () => (shownSession && shownSession.pending ? shownSession.pending.kind || 'approval' : ''),
     });
     overlay.begin({

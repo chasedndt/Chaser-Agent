@@ -37,19 +37,23 @@ set "PYTHONHOME="
 """
 READ_ME = """Chaser {version}
 
-Double-click Chaser.exe. Chaser appears at the top right of your screen and stays there in every app.
+Open Chaser. It appears at the top right of your screen and stays there in every app.
 
   Ctrl+Alt+Shift+C       open Chaser from any app, and again to put it away
   Ctrl+Alt+Shift+Space   hold and talk to Chaser (tap twice to keep listening, Esc cancels)
   Ctrl+Alt+Pause         stop everything Chaser is doing (Ctrl+Alt+Shift+S on a laptop)
-  Esc                    one size smaller
+  Esc                    one size smaller, down to a head in a box. Drag that to the edge and it becomes a tab there
 
-The first time, choose how Chaser thinks: your own model key, a model on this computer, or ChaseOS Cloud.
+The first time, choose how Chaser thinks: your own key from OpenAI, Google, OpenRouter
+and others, a model on this computer, a Claude Code sign-in, or ChaseOS Cloud.
 Chaser has no key of its own, and nothing is sent anywhere until you choose.
 
-Your settings, work and receipts are in {home}. Deleting this folder leaves them there.
+Your settings, work and receipts are in {home}. Removing Chaser leaves them there.
+It opens only when you open it. To have it open when you sign in to Windows, use its icon by the clock.
 Chaser is left out of screenshots and screen shares. Change that from its icon by the clock.
 Needs Windows 10 or 11, 64-bit, with Microsoft Edge WebView2, which Windows 11 includes.
+
+Using more than one AI? ChaseOS brings them together on your own computer: https://chaseos.ai
 
 Open source under the MIT licence: see LICENSE. Other people's work inside: see THIRD_PARTY_NOTICES.md,
 python\\LICENSE.txt, and WEBVIEW2-LICENSE.txt.
