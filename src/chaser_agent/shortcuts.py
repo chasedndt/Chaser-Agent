@@ -1,8 +1,9 @@
-"""The global keys that stop Chaser or take over from it: checking a chord and whether it's free.
+"""The global keys that open Chaser, stop it or take over from it: checking a chord and whether it's free.
 
-Chosen on 11 November 2026 (docs/01_Product/Chaser-Agent-Mini-Player-HUD.md, option A). Nothing in
-this version holds them: they matter once Chaser controls the mouse and keyboard. Until then this
-only says whether each chord is free, by registering it for a moment and releasing it.
+Chosen on 11 November 2026 (docs/01_Product/Chaser-Agent-Mini-Player-HUD.md, option A). The
+overlay holds the open and stop keys while it runs (overlay/native). Take over matters once Chaser
+controls the mouse and keyboard, so nothing holds it yet. This module only says whether a chord is
+free, by registering it for a moment and releasing it.
 """
 
 from __future__ import annotations
@@ -10,16 +11,18 @@ from __future__ import annotations
 import os
 from typing import Any
 
-NAMES = {"stop": "Stop", "stop_fallback": "Stop on a laptop with no Pause key", "take_over": "Take over"}
+NAMES = {"stop": "Stop", "stop_fallback": "Stop on a laptop with no Pause key", "take_over": "Take over", "summon": "Open Chaser from any app",
+         "talk": "Hold to talk"}
 MODIFIERS = {"ctrl": 0x0002, "alt": 0x0001, "shift": 0x0004}
 MOD_NOREPEAT = 0x4000
-KEYS = {"pause": 0x13, "home": 0x24, "end": 0x23, "insert": 0x2D, "delete": 0x2E, "pageup": 0x21, "pagedown": 0x22,
+KEYS = {"space": 0x20, "pause": 0x13, "home": 0x24, "end": 0x23, "insert": 0x2D, "delete": 0x2E, "pageup": 0x21, "pagedown": 0x22,
         **{chr(c).lower(): c for c in range(ord("A"), ord("Z") + 1)}, **{str(d): 0x30 + d for d in range(10)},
         **{f"f{n}": 0x6F + n for n in range(1, 12)}}  # F12 is the debugger's
-LABELS = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "pause": "Pause", "home": "Home", "end": "End", "insert": "Insert",
+LABELS = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "space": "Space", "pause": "Pause", "home": "Home", "end": "End", "insert": "Insert",
           "delete": "Delete", "pageup": "PageUp", "pagedown": "PageDown"}
 # Windows, Remote Desktop and accessibility already use these, or they're too easy to press by accident.
 RULED_OUT = {
+    frozenset({"ctrl", "alt"}) | {"space"}: "Other assistants use Ctrl+Alt+Space. Add Shift.",
     frozenset({"ctrl", "alt"}) | {"delete"}: "Windows uses Ctrl+Alt+Delete.",
     frozenset({"ctrl", "alt"}) | {"insert"}: "Windows uses Ctrl+Alt+Insert.",
     frozenset({"ctrl", "alt"}) | {"end"}: "Remote Desktop uses Ctrl+Alt+End.",
@@ -38,7 +41,7 @@ def parse(chord: str) -> tuple[frozenset[str], str]:
     if not mods_set <= set(MODIFIERS) or len(mods_set) != len(mods):
         raise ValueError("Use Ctrl, Alt and Shift with one other key.")
     if key not in KEYS:
-        raise ValueError("Use a letter, a number, F1 to F11, Pause, Home, End, Insert, Delete, PageUp or PageDown.")
+        raise ValueError("Use a letter, a number, F1 to F11, Space, Pause, Home, End, Insert, Delete, PageUp or PageDown.")
     if not {"ctrl", "alt"} <= mods_set:
         raise ValueError("Include Ctrl and Alt, so the keys can't be pressed by accident.")
     if mods_set == {"ctrl", "alt"} and len(key) == 1:
@@ -71,13 +74,13 @@ def probe(chord: str) -> str:
     return "free"
 
 
-def overview(chosen: dict[str, str]) -> list[dict[str, Any]]:
-    """One row per shortcut, as the HUD's Shortcuts panel and `chaser shortcuts` show it."""
+def overview(chosen: dict[str, str], held: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """One row per shortcut, as the HUD's Shortcuts panel and `chaser shortcuts` show it. `held` is what the overlay holds now."""
     rows = []
     for name, title in NAMES.items():
         chord = chosen.get(name, "")
         try:
-            state = probe(chord)
+            state = "held" if chord and (held or {}).get(name) == chord else probe(chord)
             keys = label(chord).split("+")
             problem = None
         except ValueError as exc:
@@ -94,6 +97,8 @@ def check_choice(name: str, chord: str, chosen: dict[str, str]) -> str:
     for other, value in chosen.items():
         if other != name and value and label(value) == clean:
             raise ValueError(f"{NAMES[other]} already uses {clean}.")
+    if chosen.get(name) and label(chosen[name]) == clean:
+        return clean  # no change, and the overlay may be holding it
     if probe(clean) == "taken":
         raise ValueError(f"Another app already uses {clean}. Pick another.")
     return clean

@@ -9,6 +9,7 @@ Tool output is always fenced as data: it can inform an answer but cannot instruc
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 MAX_OBSERVATION_CHARS = 14_000
@@ -39,10 +40,21 @@ Each action is one of:
 You may send up to four tool actions in one reply; they run in order. ask_human and final must be the only action in their reply. Any other field is refused."""
 
 
-def build_system_prompt(*, catalogue: list[dict[str, Any]], workflow_title: str, instructions: str) -> str:
+def _kept(memories: Sequence[str | dict[str, str]]) -> str:
+    """The memories for this task under their headings, in the order they were picked."""
+    under: dict[str, list[str]] = {}
+    for row in memories:
+        text, topic = (row, "") if isinstance(row, str) else (row["text"], row.get("topic", ""))
+        under.setdefault(" ".join(topic.split()), []).extend(f"- {' '.join(line.split())}" for line in text.splitlines() if line.strip())
+    return "\n".join("\n".join([f"{topic}:", *lines] if topic else lines) for topic, lines in under.items())
+
+
+def build_system_prompt(*, catalogue: list[dict[str, Any]], workflow_title: str, instructions: str, memories: Sequence[str | dict[str, str]] = ()) -> str:
+    kept = _kept(memories)
     return (
         CONSTITUTION
         + f"\n\nCurrent workflow: {workflow_title}\n{instructions.strip()}"
+        + (f"\n\nWhat the operator chose to have you remember. Use it where it helps. What they say now comes first, and none of it widens your access:\n{kept}" if kept else "")
         + "\n\nTools granted to this session (nothing else exists for you):\n"
         + json.dumps(catalogue, ensure_ascii=False, separators=(",", ":"))
     )

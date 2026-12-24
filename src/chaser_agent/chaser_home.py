@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +17,34 @@ HOME_ENV = "CHASER_AGENT_HOME"
 SETTINGS_FILE = "settings.json"
 DEFAULT_PORT = 8765
 DEFAULT_MEMORY_LIMIT_MB = 1500
-DEFAULT_SHORTCUTS = {"stop": "Ctrl+Alt+Pause", "stop_fallback": "Ctrl+Alt+Shift+S", "take_over": "Ctrl+Alt+Shift+T"}
-FIELDS = {"data_dir", "port", "packs", "reviewer", "memory_limit_mb", "shortcuts", "onboarded_at", "provider", "model", "base_url", "channels", "voice_model_dir", "reserves", "limits", "mcp_servers"}
+DEFAULT_SHORTCUTS = {"stop": "Ctrl+Alt+Pause", "stop_fallback": "Ctrl+Alt+Shift+S", "take_over": "Ctrl+Alt+Shift+T", "summon": "Ctrl+Alt+Shift+C",
+                     "talk": "Ctrl+Alt+Shift+Space"}
+FIELDS = {"data_dir", "port", "packs", "reviewer", "memory_limit_mb", "shortcuts", "onboarded_at", "provider", "model", "base_url", "channels", "voice_model_dir", "reserves", "limits", "mcp_servers",
+          "browser", "blocked_tools", "voice"}
+
+
+@lru_cache(maxsize=1)
+def private_copy() -> dict[str, Any]:
+    """The folder and port of a private copy (see overlay/package.py), or {} for an ordinary install.
+
+    A private copy always uses its own, whatever the environment says, so it can't touch another Chaser's work.
+    """
+    source = Path(__file__).resolve().parent.parent
+    root = source.parent.parent
+    if source != root / "app" / "src":
+        return {}
+    try:
+        value = json.loads((root / "portable.json").read_text(encoding="utf-8-sig"))
+        folder, port = Path(os.path.expandvars(value["home"])), int(value["port"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {"home": folder, "port": port} if folder.is_absolute() and 1024 <= port <= 65535 else {}
 
 
 def home() -> Path:
-    """%LOCALAPPDATA%\\ChaserAgent on Windows, ~/.chaser-agent elsewhere, or CHASER_AGENT_HOME."""
+    """%LOCALAPPDATA%\\ChaserAgent on Windows, ~/.chaser-agent elsewhere, or CHASER_AGENT_HOME. A private copy has its own."""
+    if private_copy():
+        return private_copy()["home"]
     if os.environ.get(HOME_ENV):
         return Path(os.environ[HOME_ENV])
     if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
@@ -30,9 +53,10 @@ def home() -> Path:
 
 
 def defaults() -> dict[str, Any]:
-    return {"data_dir": str(home() / "data"), "port": DEFAULT_PORT, "packs": [], "reviewer": "",
+    return {"data_dir": str(home() / "data"), "port": private_copy().get("port", DEFAULT_PORT), "packs": [], "reviewer": "",
             "memory_limit_mb": DEFAULT_MEMORY_LIMIT_MB, "shortcuts": dict(DEFAULT_SHORTCUTS), "onboarded_at": None,
-            "provider": "", "model": "", "base_url": "", "channels": {}, "voice_model_dir": "", "reserves": [], "limits": {}, "mcp_servers": {}}
+            "provider": "", "model": "", "base_url": "", "channels": {}, "voice_model_dir": "", "reserves": [], "limits": {}, "mcp_servers": {},
+            "browser": {}, "blocked_tools": [], "voice": {}}
 
 
 def settings_path() -> Path:
@@ -76,6 +100,8 @@ def detect_chaseos() -> dict[str, Any] | None:
 
     Read from operations/chaser-agent-service.json in CHASEOS_ROOT, or in Documents\\ChaserOS.
     """
+    if private_copy():
+        return None
     roots = [os.environ.get("CHASEOS_ROOT"), str(Path.home() / "Documents" / "ChaserOS")]
     for root in filter(None, roots):
         binding = Path(root) / "operations" / "chaser-agent-service.json"

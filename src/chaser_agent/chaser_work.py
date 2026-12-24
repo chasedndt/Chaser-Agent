@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from chaser_agent.agent.events import verify_chain
+from chaser_agent.attention import asked_for
 from chaser_agent.terminal_theme import pad
 
 
@@ -79,7 +80,7 @@ def waiting_lines(details: list[dict[str, Any]], paint: Callable[[str, str], str
         pending = snap.get("pending") or {}
         out.append(f"  {paint('●', 'warn')} {first_line(snap.get('title'))}  {paint('· waiting ' + age(snap.get('updated_at')), 'dim')}")
         if pending.get("kind") == "approval":
-            out.append(f"    needs your yes for {paint(str(pending.get('tool')), 'head')}  {paint('digest ' + str(pending.get('digest'))[:12] + '…', 'dim')}")
+            out.append(f"    needs your yes: {paint(first_line(asked_for(pending)), 'head')}  {paint('digest ' + str(pending.get('digest'))[:12] + '…', 'dim')}")
             out.append(paint(f"    chaser approve {snap['id']}   or   chaser reject {snap['id']}", "teal"))
         else:
             out.append(f"    asks: {pending.get('question')}")

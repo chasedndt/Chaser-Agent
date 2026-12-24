@@ -51,6 +51,18 @@ WhatsApp and Microsoft Teams are next; both need a hosted relay, because their o
 - **Images:** drag an image into the terminal, `/paste` a screenshot, `/image path`, or `chaser chat --image photo.png`. Each image is saved and hashed into the receipt. Vision-capable models see it; others are told plainly that they can't.
 - **Voice:** `/voice` records one short take, transcribes it on your own computer, and shows you the text before anything is sent. It needs the `voice-input` extra and a local model: `chaser voice set FOLDER`.
 
+## On your desktop (Windows)
+
+`chaser overlay` opens Chaser as a full app, or as a small window over whatever you're doing: a panel, a bar or an icon.
+- **Hold `Ctrl+Alt+Shift+Space` and talk,** in any app. You see the words before they're sent, and Chaser can answer aloud. Your voice can start work, but never approve an action.
+- **It works in web pages** in a browser window of its own, so your mouse and tabs stay yours. It asks before a site that's new to the task, and every time before it sends, buys, posts or deletes. It never types a password or a card number.
+- **You can see its memory.** Chaser suggests, you keep, change or delete, and each task shows which memories it used and why.
+- **Everything is on record:** where it went, what it did, who said yes and what was refused, in one list you can search and check.
+- **One list of what needs you,** from Chaser and from your other agents. `chaser attention setup claude-code` (or `codex`) prints the hook to add.
+- **A private copy to carry:** `chaser overlay package FOLDER` makes a folder with `Chaser.exe` and everything it needs. Nothing to install.
+
+The same in the terminal: `chaser memory`, `chaser sites` and `chaser record`. How it works, and its limits: [Chaser on the desktop](docs/01_Product/Chaser-Agent-Desktop-Overlay.md).
+
 ## Runs all the time, quietly
 
 `chaser gateway` keeps Chaser running in the background under a supervisor that restarts it if it stops. `chaser gateway install` starts it at sign-in. `chaser doctor` runs pre-flight checks, `chaser status` and `chaser logs -f` show what it's doing, and `chaser open` opens the small always-on-top HUD.
@@ -60,11 +72,12 @@ WhatsApp and Microsoft Teams are next; both need a hosted relay, because their o
 | | Today |
 |---|---|
 | Channels | Telegram, Discord, Slack, email, Signal, Matrix. WhatsApp and Teams need a hosted relay. |
-| Schedules, recurring briefings | Not yet. |
+| Schedules, recurring briefings | `chaser schedule`, or Schedules in the app. They run while Chaser is running, and stop at anything that needs your yes. |
+| Web pages | In a browser window of its own. Using your own Chrome is built and untested. Frames inside a page aren't read. |
 | MCP servers | stdio and Streamable HTTP, tools only. Allowlisted per server; tools that act ask before every call. See [MCP client](docs/05_Runtime_Adapters/MCP-Client.md). |
-| Computer use (mouse and keyboard) | In development behind the HUD's stop and take-over controls. |
+| Other desktop apps (mouse and keyboard) | Not yet. |
 | Outcome scorecard (which model your accepted work favours) | Runs in ChaseOS. Not yet in this build. |
-| Signed installers | Waiting on a code-signing certificate. |
+| Installers | None published yet. The private copy you make yourself isn't signed. |
 
 More: [setup and every command](docs/01_Product/Chaser-Agent-Setup-and-Onboarding.md) · [the agent loop](docs/01_Product/Chaser-Agent-Agent-Loop.md) · [security policy](SECURITY.md) · [contributing](CONTRIBUTING.md)
 
@@ -245,7 +258,7 @@ Chaser Agent is not currently:
 - a public FastAPI service or web UI;
 - a semantic RAG/vector system;
 - a live MCP/tool registry;
-- a browser/computer-use runtime;
+- a runtime for controlling other desktop apps;
 - an autonomous planner/executor;
 - a fine-tuning, LoRA, or PEFT pipeline;
 - all 17 layers implemented.

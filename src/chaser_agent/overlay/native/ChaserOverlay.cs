@@ -1,0 +1,1181 @@
+// The Chaser overlay for Windows: one small window that stays with you in every app.
+//
+// It hosts the HUD page the local service already serves, in a WebView2 window this process owns.
+// Owning the window is what makes the rest possible: always on top, four levels, a tray icon,
+// global shortcuts, and leaving the overlay out of screenshots and screen shares.
+//
+// It holds no authority of its own. Approvals go through the page to the service, signed with the
+// person's name, exactly as in the browser. The only thing it does by itself is Stop.
+//
+// Written for the C# 5 compiler that ships inside Windows, so building it needs no download.
+// See docs/01_Product/Chaser-Agent-Desktop-Overlay.md.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.IO.Pipes;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+[assembly: AssemblyTitle("Chaser")]
+[assembly: AssemblyProduct("Chaser Agent")]
+[assembly: AssemblyCompany("ChaseOS Ltd.")]
+[assembly: AssemblyDescription("The Chaser overlay for Windows")]
+[assembly: AssemblyVersion("0.1.0.0")]
+
+namespace Chaser.Overlay
+{
+    static class Native
+    {
+        public const int WM_HOTKEY = 0x0312, WM_DPICHANGED = 0x02E0, WM_DISPLAYCHANGE = 0x007E, WM_SETTINGCHANGE = 0x001A;
+        public const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
+        public const long WS_CAPTION = 0x00C00000, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
+        public const uint SWP_NOACTIVATE = 0x10, SWP_NOMOVE = 2, SWP_NOSIZE = 1, SWP_SHOWWINDOW = 0x40;
+        public const uint WDA_NONE = 0, WDA_EXCLUDEFROMCAPTURE = 0x11;
+        public static readonly IntPtr TOPMOST = new IntPtr(-1), NOTOPMOST = new IntPtr(-2);
+
+        [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+        public delegate void WinEvent(IntPtr hook, uint evt, IntPtr hwnd, int obj, int child, uint thread, uint time);
+
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
+        [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int how);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+        [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, StringBuilder text, int max);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(Point point, uint flags);
+        [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEvent callback, uint pid, uint tid, uint flags);
+        [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
+        [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr icon);
+        [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr monitor, int kind, out uint x, out uint y);
+        [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
+        [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+    }
+
+    /// <summary>What was asked for on the command line, or found beside the program in a portable copy.</summary>
+    sealed class Options
+    {
+        public string Home, Python, ModulePath, Level;
+        public bool Portable;
+
+        public static Options Read(string[] args)
+        {
+            var found = new Options();
+            string here = AppDomain.CurrentDomain.BaseDirectory;
+            for (int i = 0; i + 1 < args.Length; i += 2)
+            {
+                if (args[i] == "--home") found.Home = args[i + 1];
+                else if (args[i] == "--python") found.Python = args[i + 1];
+                else if (args[i] == "--path") found.ModulePath = args[i + 1];
+                else if (args[i] == "--level") found.Level = args[i + 1];
+            }
+            string bundled = Path.Combine(here, "python", "python.exe");
+            if (found.Python == null && File.Exists(bundled))
+            {
+                found.Portable = true;
+                found.Python = bundled;
+                found.ModulePath = Path.Combine(here, "app", "src");
+                string own = Path.Combine(here, "portable.json");
+                if (found.Home == null && File.Exists(own))
+                {
+                    var value = Json.Object(File.ReadAllText(own, Encoding.UTF8));
+                    string home = Json.Text(value, "home");
+                    if (home.Length > 0) found.Home = Environment.ExpandEnvironmentVariables(home);
+                }
+            }
+            if (found.Home == null) found.Home = Environment.GetEnvironmentVariable("CHASER_AGENT_HOME");
+            if (string.IsNullOrEmpty(found.Home))
+                found.Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChaserAgent");
+            found.Home = Path.GetFullPath(found.Home).TrimEnd('\\', '/');
+            return found;
+        }
+
+        /// <summary>One overlay per settings folder. The command line works this name out the same way.</summary>
+        public string Channel()
+        {
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(Home.ToLowerInvariant()));
+                var text = new StringBuilder("chaser-overlay-");
+                for (int i = 0; i < 8; i++) text.Append(hash[i].ToString("x2"));
+                return text.ToString();
+            }
+        }
+    }
+
+    static class Json
+    {
+        public static Dictionary<string, object> Object(string text)
+        {
+            try { return new JavaScriptSerializer { MaxJsonLength = 4000000 }.Deserialize<Dictionary<string, object>>(text) ?? new Dictionary<string, object>(); }
+            catch (ArgumentException) { return new Dictionary<string, object>(); }
+            catch (InvalidOperationException) { return new Dictionary<string, object>(); }
+        }
+
+        public static string Write(object value) { return new JavaScriptSerializer { MaxJsonLength = 4000000 }.Serialize(value); }
+
+        public static string Text(Dictionary<string, object> value, string name)
+        {
+            object found;
+            return value.TryGetValue(name, out found) && found is string ? (string)found : "";
+        }
+
+        public static int Number(Dictionary<string, object> value, string name, int fallback)
+        {
+            object found;
+            if (!value.TryGetValue(name, out found) || found == null) return fallback;
+            try { return Convert.ToInt32(found); } catch (Exception) { return fallback; }
+        }
+
+        public static bool Flag(Dictionary<string, object> value, string name, bool fallback)
+        {
+            object found;
+            return value.TryGetValue(name, out found) && found is bool ? (bool)found : fallback;
+        }
+
+        public static List<string> Texts(Dictionary<string, object> value, string name)
+        {
+            var rows = new List<string>();
+            object found;
+            if (value.TryGetValue(name, out found) && found is System.Collections.IEnumerable && !(found is string))
+                foreach (object row in (System.Collections.IEnumerable)found) if (row is string) rows.Add((string)row);
+            return rows;
+        }
+
+        public static List<Dictionary<string, object>> Rows(Dictionary<string, object> value, string name)
+        {
+            var rows = new List<Dictionary<string, object>>();
+            object found;
+            if (value.TryGetValue(name, out found) && found is System.Collections.IEnumerable && !(found is string))
+                foreach (object row in (System.Collections.IEnumerable)found) if (row is Dictionary<string, object>) rows.Add((Dictionary<string, object>)row);
+            return rows;
+        }
+    }
+
+    /// <summary>Where the overlay was left: level, corner, screen, and whether it hides from capture.</summary>
+    sealed class Place
+    {
+        public string Level = "bar", Corner = "tr", Screen = "";
+        public int Dx = 16, Dy = 16;
+        public bool Exclude = true;
+        readonly string file;
+
+        public Place(string home) { file = Path.Combine(home, "overlay.json"); }
+
+        public void Load()
+        {
+            if (!File.Exists(file)) return;
+            try
+            {
+                var value = Json.Object(File.ReadAllText(file, Encoding.UTF8));
+                if (Array.IndexOf(Window.Levels, Json.Text(value, "level")) >= 0) Level = Json.Text(value, "level");
+                if (Array.IndexOf(new[] { "tr", "tl", "br", "bl" }, Json.Text(value, "corner")) >= 0) Corner = Json.Text(value, "corner");
+                Screen = Json.Text(value, "screen");
+                Dx = Math.Max(0, Json.Number(value, "dx", 16));
+                Dy = Math.Max(0, Json.Number(value, "dy", 16));
+                Exclude = Json.Flag(value, "exclude", true);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        public void Save()
+        {
+            try
+            {
+                string temporary = file + ".new";
+                File.WriteAllText(temporary, Json.Write(new Dictionary<string, object> {
+                    { "level", Level }, { "corner", Corner }, { "screen", Screen }, { "dx", Dx }, { "dy", Dy }, { "exclude", Exclude } }), new UTF8Encoding(false));
+                if (File.Exists(file)) File.Replace(temporary, file, null); else File.Move(temporary, file);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>The local service: its port and token come from the Python side over a private pipe, never a command line.</summary>
+    sealed class Service
+    {
+        readonly Options options;
+        string token = "";
+        public int Port;
+        public string Message = "Starting Chaser…";
+        public Dictionary<string, object> Shortcuts = new Dictionary<string, object>();
+
+        public Service(Options options) { this.options = options; }
+
+        public bool Known { get { return token.Length == 64 && Port > 0; } }
+        public string Origin { get { return "http://127.0.0.1:" + Port; } }
+        public string Page { get { return Origin + "/?overlay=1#token=" + token; } }
+
+        /// <summary>Ask the Python side where the service is. It starts one only when told it may.</summary>
+        public bool Connect(bool mayStart)
+        {
+            if (string.IsNullOrEmpty(options.Python) || !File.Exists(options.Python))
+            {
+                Message = "Start the overlay with: chaser overlay";
+                return false;
+            }
+            var start = new ProcessStartInfo(options.Python, "-X utf8 -m chaser_agent.overlay connect" + (mayStart ? "" : " --no-start"))
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
+                WorkingDirectory = Directory.Exists(options.Home) ? options.Home : AppDomain.CurrentDomain.BaseDirectory
+            };
+            start.EnvironmentVariables["CHASER_AGENT_HOME"] = options.Home;
+            start.EnvironmentVariables["PYTHONUTF8"] = "1";
+            if (!string.IsNullOrEmpty(options.ModulePath)) start.EnvironmentVariables["PYTHONPATH"] = options.ModulePath;
+            try
+            {
+                using (var process = Process.Start(start))
+                {
+                    string line = process.StandardOutput.ReadToEnd();
+                    process.WaitForExit(5000);
+                    int at = line.LastIndexOf("{\"chaser_overlay\"", StringComparison.Ordinal);
+                    var value = Json.Object(at >= 0 ? line.Substring(at) : "{}");
+                    if (!Json.Flag(value, "ok", false))
+                    {
+                        Message = Json.Text(value, "message").Length > 0 ? Json.Text(value, "message") : "Chaser isn't running.";
+                        return false;
+                    }
+                    token = Json.Text(value, "token");
+                    Port = Json.Number(value, "port", 0);
+                    object chords;
+                    if (value.TryGetValue("shortcuts", out chords) && chords is Dictionary<string, object>) Shortcuts = (Dictionary<string, object>)chords;
+                    Message = "";
+                    return Known;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception) { Message = "Chaser's Python could not be started."; return false; }
+        }
+
+        public string Call(string method, string path, string body)
+        {
+            var request = (HttpWebRequest)WebRequest.Create(Origin + path);
+            request.Method = method;
+            request.Proxy = null;
+            request.Timeout = 8000;
+            request.AllowAutoRedirect = false;
+            request.Headers["Authorization"] = "Bearer " + token;
+            if (body != null)
+            {
+                byte[] data = Encoding.UTF8.GetBytes(body);
+                request.ContentType = "application/json";
+                request.ContentLength = data.Length;
+                using (var stream = request.GetRequestStream()) stream.Write(data, 0, data.Length);
+            }
+            using (var reply = request.GetResponse())
+            using (var reader = new StreamReader(reply.GetResponseStream(), Encoding.UTF8)) return reader.ReadToEnd();
+        }
+
+        /// <summary>The Stop key: cancel everything running or waiting. Works even if the page has hung.</summary>
+        public int StopEverything()
+        {
+            var status = Json.Object(Call("GET", "/v1/agent/status", null));
+            var ids = Json.Texts(status, "active_sessions");
+            ids.AddRange(Json.Texts(status, "waiting_for_operator"));
+            int stopped = 0;
+            foreach (string id in ids)
+            {
+                try { Call("POST", "/v1/agent/sessions/" + id + "/cancel", "{}"); stopped++; } catch (WebException) { }
+            }
+            return stopped;
+        }
+    }
+
+    sealed class HotKey { public int Id; public string Name, Chord; public bool Held; }
+
+    sealed class Window : Form
+    {
+        public static readonly string[] Levels = { "icon", "bar", "panel", "full" };
+        const int HotSummon = 1, HotTalk = 4, HotCancel = 9;
+        const string OwnLink = "https://chaser.invalid/";  // links on our own notes; they never leave this program: see NavigationStarting
+        static readonly Color Ink = Color.FromArgb(18, 59, 49);
+
+        readonly Options options;
+        readonly Place place;
+        readonly Service service;
+        readonly WebView2 view = new WebView2();
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly List<HotKey> keys = new List<HotKey>();
+        readonly System.Windows.Forms.Timer drag = new System.Windows.Forms.Timer { Interval = 12 };
+        readonly System.Windows.Forms.Timer held = new System.Windows.Forms.Timer { Interval = 25 };
+        readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer { Interval = 1500 };
+        readonly Native.WinEvent onForeground;
+        readonly Icon baseIcon;
+        IntPtr hook, before;
+        string level = "bar", beforeSummon = "bar", yieldedFrom, tone = "idle", badge = "", reason = "", noted = "";
+        bool viewing, pageReady, contact, connecting, startNext, quitting, hiddenByPerson, hiddenForPresentation, shown, told;
+        int waiting = -1, misses, talkKey;
+        uint talkMods;
+        bool escHeld, listening;
+        HashSet<string> needing = new HashSet<string>(), ended = new HashSet<string>();
+        Point grab;
+        DateTime nextTry = DateTime.MinValue;
+        ToolStripMenuItem excludeItem, waitingItem;
+
+        public Window(Options options)
+        {
+            this.options = options;
+            Directory.CreateDirectory(options.Home);
+            place = new Place(options.Home);
+            place.Load();
+            service = new Service(options);
+            level = options.Level != null && Array.IndexOf(Levels, options.Level) >= 0 ? options.Level : place.Level;
+            Text = "Chaser";
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            BackColor = Ink;
+            AutoScaleMode = AutoScaleMode.None;
+            baseIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            Icon = baseIcon;
+            view.Dock = DockStyle.Fill;
+            view.DefaultBackgroundColor = Ink;
+            Controls.Add(view);
+            drag.Tick += OnDrag;
+            watch.Tick += delegate { Watch(); };
+            held.Tick += delegate { if ((Native.GetAsyncKeyState(talkKey) & 0x8000) == 0) { held.Stop(); Talk("up"); } };
+            onForeground = delegate { if (IsHandleCreated && !quitting) BeginInvoke((Action)Watch); };
+            BuildTray();
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams made = base.CreateParams;
+                made.ExStyle |= (int)Native.WS_EX_TOOLWINDOW | 0x8;  // topmost, and out of Alt+Tab until it's full size
+                return made;
+            }
+        }
+
+        // --- Starting ------------------------------------------------------------------------------
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyExclusion();
+            Arrange();
+            hook = Native.SetWinEventHook(3, 3, IntPtr.Zero, onForeground, 0, 0, 0);  // the window in front changed
+        }
+
+        protected override async void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            shown = true;
+            Arrange();
+            watch.Start();
+            try
+            {
+                string data = Path.Combine(options.Home, "overlay-webview");
+                var environment = await CoreWebView2Environment.CreateAsync(null, data, new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));  // so it can answer aloud
+                var controller = environment.CreateCoreWebView2ControllerOptions();
+                controller.IsInPrivateModeEnabled = true;  // nothing about the work is written to a browser profile
+                await view.EnsureCoreWebView2Async(environment, controller);
+            }
+            catch (Exception error)
+            {
+                Tell("The overlay needs Microsoft Edge WebView2", error is WebView2RuntimeNotFoundException ? "Install the WebView2 Runtime, then start Chaser again." : error.Message);
+                Quit();
+                return;
+            }
+            var core = view.CoreWebView2;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.WebMessageReceived += OnPage;
+            core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
+            {
+                if (args.Uri.StartsWith(OwnLink, StringComparison.Ordinal)) { args.Cancel = true; string act = args.Uri.Substring(OwnLink.Length); BeginInvoke((Action)delegate { OnNote(act); }); }
+                else if (!OwnPage(args.Uri) && !args.Uri.StartsWith("data:text/html", StringComparison.Ordinal)) args.Cancel = true;
+            };
+            core.Settings.IsBuiltInErrorPageEnabled = false;
+            core.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
+            {
+                // The service went away between answering and serving the page. Say so on a page of ours, which can be moved, hidden and closed.
+                if (args.IsSuccess || quitting || args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                BeginInvoke((Action)delegate { contact = pageReady = false; noted = ""; Note("Chaser stopped answering.", true); Paint("blocked"); });
+            };
+            core.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs args) { args.Handled = true; OpenOutside(args.Uri); };
+            core.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs args)
+            {
+                // The microphone, for our own page only. The page opens it while you hold the talk keys and shuts it when you let go.
+                args.State = args.PermissionKind == CoreWebView2PermissionKind.Microphone && OwnPage(args.Uri) ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+                args.Handled = true;
+            };
+            core.ProcessFailed += delegate { pageReady = false; if (service.Known && !quitting) BeginInvoke((Action)delegate { core.Navigate(service.Page); }); };
+            Reach(true);
+        }
+
+        bool OwnPage(string uri)
+        {
+            Uri parsed;
+            return service.Known && Uri.TryCreate(uri, UriKind.Absolute, out parsed) && parsed.Scheme == "http" && parsed.Host == "127.0.0.1" && parsed.Port == service.Port;
+        }
+
+        static void OpenOutside(string uri)
+        {
+            Uri parsed;
+            if (!Uri.TryCreate(uri, UriKind.Absolute, out parsed)) return;
+            if (parsed.Scheme != "https" && !(parsed.Scheme == "http" && parsed.Host == "127.0.0.1")) return;
+            try { Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true }); } catch (System.ComponentModel.Win32Exception) { }
+        }
+
+        /// <summary>Find the service, off the window's thread. Only a person's action, or opening Chaser, may start one.</summary>
+        void Reach(bool mayStart)
+        {
+            if (quitting || view.CoreWebView2 == null) return;  // the page isn't ready yet: opening Chaser asks again when it is
+            if (mayStart && !pageReady) Note("Starting Chaser. On a busy computer this can take a minute or two.", false);
+            if (connecting) { startNext |= mayStart; return; }  // Start pressed during a quiet check waits for it, and isn't lost
+            connecting = true;
+            Task.Factory.StartNew(delegate
+            {
+                bool ok = service.Connect(mayStart);
+                Later(delegate
+                {
+                    connecting = false;
+                    if (StartWaiting(ok)) return;
+                    contact = ok;
+                    misses = 0;
+                    if (ok || mayStart) reason = ok ? "" : service.Message;
+                    if (ok)
+                    {
+                        HoldKeys();
+                        pageReady = false;
+                        noted = "";
+                        view.CoreWebView2.Navigate(service.Page);
+                        Poll();
+                    }
+                    else { nextTry = DateTime.UtcNow.AddSeconds(20); Note(reason.Length > 0 ? reason : service.Message, true); Paint("blocked"); }  // a quiet retry never replaces why it failed
+                });
+            });
+        }
+
+        /// <summary>Do the start that was asked for while a check was running, unless the check found Chaser already up.</summary>
+        bool StartWaiting(bool found)
+        {
+            bool start = startNext && !found;
+            startNext = false;
+            if (start) Reach(true);
+            return start;
+        }
+
+        /// <summary>A shortcut was changed in Settings: read the choices again and hold the new keys.</summary>
+        void RereadKeys()
+        {
+            if (connecting || quitting) return;
+            connecting = true;
+            Task.Factory.StartNew(delegate
+            {
+                bool ok = service.Connect(false);
+                Later(delegate
+                {
+                    connecting = false;
+                    if (ok) HoldKeys();
+                    StartWaiting(ok);
+                    Send(new Dictionary<string, object> { { "type", "keys" }, { "keys", KeyRows() } });
+                });
+            });
+        }
+
+        void Later(Action action) { if (IsHandleCreated && !IsDisposed && !quitting) try { BeginInvoke(action); } catch (InvalidOperationException) { } }
+
+        /// <summary>A page of our own for when there's no service to serve one. Like every other state, it can be moved, hidden and closed.</summary>
+        void Note(string text, bool offerStart)
+        {
+            if (view.CoreWebView2 == null || pageReady || noted == text) return;
+            noted = text;
+            view.CoreWebView2.NavigateToString("<!doctype html><meta charset=utf-8><style>html{color-scheme:dark}body{margin:0;height:100vh;display:flex;align-items:center;gap:10px;box-sizing:border-box;padding:0 10px 0 16px;" +
+                "background:#070b14;color:#f4f1ea;font:13px/1.4 'Segoe UI Variable Text','Segoe UI',sans-serif;box-shadow:inset 2px 0 0 #f0b45a;overflow:hidden;cursor:default;user-select:none}p{margin:0;flex:1;max-width:60ch}a{flex:none;color:#aeb6c6;text-decoration:none;" +
+                "width:28px;height:28px;display:grid;place-items:center;border-radius:6px;font-size:15px}a:hover,a:focus-visible{background:#1b2436;color:#fff}a.go{width:auto;padding:0 12px;background:#f0b45a;color:#1b1305;font-weight:600;font-size:13px}" +
+                "a.go:hover{background:#ffc876;color:#1b1305}@media(max-width:120px){p,a{display:none}body{justify-content:center;padding:0}body:after{content:'!';font-size:24px;font-weight:700;color:#f0b45a}}</style>" +
+                "<body onmousedown=\"if(!event.target.closest('a')&&event.button==0)location.href='" + OwnLink + "drag'\"><p>" + WebUtility.HtmlEncode(text) + "</p>" +
+                (offerStart ? "<a class=go href=\"" + OwnLink + "start\">Start Chaser</a>" : "") +
+                "<a href=\"" + OwnLink + "hide\" title=Hide aria-label=Hide>&#8211;</a><a href=\"" + OwnLink + "close\" title=\"Close the overlay\" aria-label=\"Close the overlay\">&#10005;</a>");
+        }
+
+        void OnNote(string act)
+        {
+            if (act == "start") { noted = ""; Reach(true); }
+            else if (act == "hide") Conceal(true);
+            else if (act == "close") Quit();
+            else if (act == "drag") StartDrag();
+        }
+
+        void StartDrag()
+        {
+            if (level == "full" || drag.Enabled) return;
+            Native.RECT rect;
+            Native.GetWindowRect(Handle, out rect);
+            grab = new Point(Cursor.Position.X - rect.Left, Cursor.Position.Y - rect.Top);
+            drag.Start();
+        }
+
+        // --- Size and place --------------------------------------------------------------------------
+
+        Screen TargetScreen()
+        {
+            foreach (Screen screen in Screen.AllScreens) if (screen.DeviceName == place.Screen) return screen;
+            return Screen.PrimaryScreen;
+        }
+
+        static double ScaleOf(Screen screen)
+        {
+            var middle = new Point(screen.Bounds.Left + screen.Bounds.Width / 2, screen.Bounds.Top + screen.Bounds.Height / 2);
+            uint x, y;
+            return Native.GetDpiForMonitor(Native.MonitorFromPoint(middle, 2), 0, out x, out y) == 0 && x > 0 ? x / 96.0 : 1.0;
+        }
+
+        Size SizeOf(string which)
+        {
+            if (viewing) return new Size(1000, 820);
+            if (which == "icon") return new Size(64, 64);
+            return which == "bar" ? new Size(440, 76) : new Size(440, 640);
+        }
+
+        /// <summary>Put the window where it belongs. It grows inward from its own corner, so the corner never moves.</summary>
+        void Arrange()
+        {
+            if (!IsHandleCreated) return;
+            Screen screen = TargetScreen();
+            Rectangle area = screen.WorkingArea;
+            bool full = level == "full" && !viewing;
+            int x = area.Left, y = area.Top, w = area.Width, h = area.Height;
+            if (!full)
+            {
+                double scale = ScaleOf(screen);
+                Size size = SizeOf(level);
+                w = Math.Min((int)Math.Round(size.Width * scale), area.Width);
+                h = Math.Min((int)Math.Round(size.Height * scale), area.Height);
+                int dx = (int)Math.Round(place.Dx * scale), dy = (int)Math.Round(place.Dy * scale);
+                x = place.Corner[1] == 'r' ? area.Right - w - dx : area.Left + dx;
+                y = place.Corner[0] == 't' ? area.Top + dy : area.Bottom - h - dy;
+                x = Math.Max(area.Left, Math.Min(x, area.Right - w));
+                y = Math.Max(area.Top, Math.Min(y, area.Bottom - h));
+            }
+            // Filling the screen it becomes an ordinary window: other apps can cover it, and it has a taskbar button.
+            // Small, it stays above everything and keeps out of Alt+Tab.
+            long style = Native.GetWindowLongPtr(Handle, Native.GWL_EXSTYLE).ToInt64();
+            long wanted = full ? (style & ~Native.WS_EX_TOOLWINDOW) | Native.WS_EX_APPWINDOW : (style & ~Native.WS_EX_APPWINDOW) | Native.WS_EX_TOOLWINDOW;
+            if (wanted != style)
+            {
+                bool visible = Visible && shown;
+                if (visible) Native.ShowWindow(Handle, 0);
+                Native.SetWindowLongPtr(Handle, Native.GWL_EXSTYLE, new IntPtr(wanted));
+                if (visible) Native.ShowWindow(Handle, full ? 5 : 8);
+            }
+            int corners = full ? 1 : 2;
+            Native.DwmSetWindowAttribute(Handle, 33, ref corners, 4);
+            Native.SetWindowPos(Handle, full ? Native.NOTOPMOST : Native.TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE);
+        }
+
+        void SetLevel(string wanted, bool keep)
+        {
+            if (Array.IndexOf(Levels, wanted) < 0) return;
+            viewing = false;
+            level = wanted;
+            if (keep) { yieldedFrom = null; place.Level = wanted; place.Save(); }
+            Arrange();
+            if (view.CoreWebView2 != null)
+                view.CoreWebView2.MemoryUsageTargetLevel = wanted == "icon" ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+            Send(new Dictionary<string, object> { { "type", "level" }, { "level", level } });
+        }
+
+        void OnDrag(object sender, EventArgs e)
+        {
+            Point now = Cursor.Position;
+            if ((Native.GetAsyncKeyState(1) & 0x8000) != 0)
+            {
+                Native.SetWindowPos(Handle, IntPtr.Zero, now.X - grab.X, now.Y - grab.Y, 0, 0, Native.SWP_NOACTIVATE | Native.SWP_NOSIZE | 4);
+                return;
+            }
+            drag.Stop();
+            Settle();
+        }
+
+        /// <summary>Let go: remember the nearest corner of whichever screen it's on, and pull in to it when close.</summary>
+        void Settle()
+        {
+            Native.RECT rect;
+            Native.GetWindowRect(Handle, out rect);
+            Screen screen = Screen.FromPoint(new Point((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2));
+            Rectangle area = screen.WorkingArea;
+            double scale = ScaleOf(screen);
+            bool right = rect.Left + rect.Right > area.Left + area.Right, bottom = rect.Top + rect.Bottom > area.Top + area.Bottom;
+            int dx = (int)Math.Round((right ? area.Right - rect.Right : rect.Left - area.Left) / scale);
+            int dy = (int)Math.Round((bottom ? area.Bottom - rect.Bottom : rect.Top - area.Top) / scale);
+            place.Screen = screen.DeviceName;
+            place.Corner = (bottom ? "b" : "t") + (right ? "r" : "l");
+            place.Dx = dx < 48 ? 16 : dx;
+            place.Dy = dy < 48 ? 16 : dy;
+            place.Save();
+            Arrange();
+        }
+
+        // --- Showing, hiding and stepping aside --------------------------------------------------------
+
+        void Reveal(bool activate)
+        {
+            hiddenByPerson = hiddenForPresentation = false;
+            if (!Visible)
+            {
+                Visible = true;
+                view.Visible = true;
+                if (view.CoreWebView2 != null) try { view.CoreWebView2.Resume(); } catch (Exception) { }
+            }
+            Arrange();
+            if (activate) { Native.SetForegroundWindow(Handle); Activate(); view.Focus(); }
+        }
+
+        async void Conceal(bool byPerson)
+        {
+            if (byPerson) hiddenByPerson = true;
+            if (!Visible) return;
+            Visible = false;
+            view.Visible = false;
+            if (byPerson && !told) { told = true; Tell("Chaser is still here", "Find it by the clock, or press " + ChordOf("summon") + "."); }
+            // A hidden page needs no processor time. The tray keeps watching for anything that needs an answer.
+            if (view.CoreWebView2 != null) try { await view.CoreWebView2.TrySuspendAsync(); } catch (Exception) { }
+        }
+
+        /// <summary>The summon keys: bring Chaser to the screen in use, ready to type. Again puts everything back.</summary>
+        void Summon()
+        {
+            IntPtr front = Native.GetForegroundWindow();
+            if (front == Handle && Visible)
+            {
+                SetLevel(beforeSummon, true);
+                if (before != IntPtr.Zero) Native.SetForegroundWindow(before);
+                return;
+            }
+            before = front;
+            beforeSummon = level;
+            if (front != IntPtr.Zero && level != "full") { place.Screen = Screen.FromHandle(front).DeviceName; place.Save(); }
+            if (level == "icon" || level == "bar") SetLevel("panel", false);
+            Reveal(true);
+            Send(FrontWindow(front));
+            Send(new Dictionary<string, object> { { "type", "focus" } });
+        }
+
+        /// <summary>The talk keys went down or up. The bar shows that it's listening; the window you're in keeps the keyboard.</summary>
+        void Talk(string what)
+        {
+            if (what == "down")
+            {
+                if (!contact) { Reveal(false); return; }
+                if (level == "icon") SetLevel("bar", false);
+                if (!Visible) Reveal(false);
+                IntPtr front = Native.GetForegroundWindow();
+                if (front != Handle) Send(FrontWindow(front));
+                held.Start();
+            }
+            Send(new Dictionary<string, object> { { "type", "talk" }, { "what", what } });
+        }
+
+        /// <summary>Esc cancels while you're talking, in whatever app you're in. The rest of the time it's nobody's but that app's.</summary>
+        void HoldEscape(bool on)
+        {
+            if (on == escHeld) return;
+            // Twice: by itself, and with the talk keys' own Ctrl, Alt and Shift, which are down while you hold them.
+            if (on) { Native.RegisterHotKey(Handle, HotCancel, 0x4000, 0x1B); Native.RegisterHotKey(Handle, HotCancel + 1, talkMods, 0x1B); }
+            else { Native.UnregisterHotKey(Handle, HotCancel); Native.UnregisterHotKey(Handle, HotCancel + 1); }
+            escHeld = on;
+        }
+
+        /// <summary>The app and title of the window you were in. The page offers it; it's only sent if you say so.</summary>
+        static Dictionary<string, object> FrontWindow(IntPtr window)
+        {
+            string app = "", title = "";
+            if (window != IntPtr.Zero)
+            {
+                var text = new StringBuilder(300);
+                Native.GetWindowText(window, text, text.Capacity);
+                foreach (char c in text.ToString()) title += char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ? ' ' : c;
+                title = title.Trim();
+                if (title.Length > 160) title = title.Substring(0, 160) + "…";
+                uint pid;
+                Native.GetWindowThreadProcessId(window, out pid);
+                try { using (var process = Process.GetProcessById((int)pid)) app = process.ProcessName; } catch (ArgumentException) { } catch (InvalidOperationException) { }
+            }
+            return new Dictionary<string, object> { { "type", "front" }, { "app", app }, { "title", title } };
+        }
+
+        bool FullScreenHere()
+        {
+            IntPtr front = Native.GetForegroundWindow();
+            if (front == IntPtr.Zero || front == Handle) return false;
+            var name = new StringBuilder(64);
+            Native.GetClassName(front, name, name.Capacity);
+            string kind = name.ToString();
+            if (kind == "Progman" || kind == "WorkerW" || kind == "Shell_TrayWnd" || kind == "XamlExplorerHostIslandWindow") return false;
+            Native.RECT rect;
+            if (!Native.GetWindowRect(front, out rect)) return false;
+            Rectangle bounds = TargetScreen().Bounds;
+            bool covers = rect.Left <= bounds.Left && rect.Top <= bounds.Top && rect.Right >= bounds.Right && rect.Bottom >= bounds.Bottom;
+            return covers && (Native.GetWindowLongPtr(front, Native.GWL_STYLE).ToInt64() & Native.WS_CAPTION) != Native.WS_CAPTION;
+        }
+
+        /// <summary>Every second and a half, and whenever the window in front changes.</summary>
+        void Watch()
+        {
+            if (quitting || drag.Enabled) return;
+            int state;
+            bool presenting = Native.SHQueryUserNotificationState(out state) == 0 && state == 4;
+            if (presenting && Visible && Native.GetForegroundWindow() != Handle) { hiddenForPresentation = true; Conceal(false); }
+            else if (!presenting && hiddenForPresentation && !hiddenByPerson) Reveal(false);
+
+            bool full = FullScreenHere();
+            if (full && yieldedFrom == null && (level == "bar" || level == "panel") && !viewing) { string was = level; SetLevel("icon", false); yieldedFrom = was; }
+            else if (!full && yieldedFrom != null) { string back = yieldedFrom; yieldedFrom = null; SetLevel(back, false); }
+
+            // Another always-on-top window may have covered it. This raises it without taking the keyboard.
+            if (Visible && level != "full") Native.SetWindowPos(Handle, Native.TOPMOST, 0, 0, 0, 0, Native.SWP_NOACTIVATE | Native.SWP_NOMOVE | Native.SWP_NOSIZE);
+            if (contact) Poll(); else if (!connecting && DateTime.UtcNow >= nextTry) { nextTry = DateTime.UtcNow.AddSeconds(30); Reach(false); }
+        }
+
+        // --- What needs you -----------------------------------------------------------------------------
+
+        bool polling;
+        DateTime lastPoll = DateTime.MinValue;
+
+        void Poll()
+        {
+            if (polling || (DateTime.UtcNow - lastPoll).TotalSeconds < 2.5) return;
+            polling = true;
+            lastPoll = DateTime.UtcNow;
+            Task.Factory.StartNew(delegate
+            {
+                string text = null;
+                bool old = false;
+                try { text = service.Call("GET", "/v1/agent/attention", null); }
+                catch (WebException error)
+                {
+                    var reply = error.Response as HttpWebResponse;
+                    old = reply != null && reply.StatusCode == HttpStatusCode.NotFound;
+                }
+                catch (IOException) { }
+                Later(delegate { polling = false; Heard(text, old); });
+            });
+        }
+
+        void Heard(string text, bool old)
+        {
+            if (old) { Note("This Chaser service is older than the overlay. Update it, then open the overlay again.", false); Paint("blocked"); return; }
+            if (text == null)
+            {
+                if (++misses < 4) return;
+                contact = false;
+                reason = "";
+                nextTry = DateTime.UtcNow.AddSeconds(10);
+                Send(new Dictionary<string, object> { { "type", "contact" }, { "ok", false } });
+                Paint("blocked");
+                return;
+            }
+            misses = 0;
+            var value = Json.Object(text);
+            Post("{\"type\":\"attention\",\"data\":" + text + "}");
+            int count = Json.Number(value, "waiting", 0);
+            News(value);
+            waiting = count;
+            badge = count > 0 ? (count > 9 ? "9+" : count.ToString()) : "";
+            Paint(count > 0 ? "human" : (Json.Number(value, "working", 0) > 0 ? "live" : "idle"));
+        }
+
+        /// <summary>One quiet notice when something new needs you, or when a task ends while Chaser is out of sight.</summary>
+        void News(Dictionary<string, object> value)
+        {
+            var needs = new HashSet<string>();
+            var ends = new HashSet<string>();
+            Dictionary<string, object> need = null, end = null;
+            int fresh = 0;
+            foreach (var row in Json.Rows(value, "items"))
+            {
+                string kind = Json.Text(row, "kind"), key = Json.Text(row, "key") + "|" + Json.Text(row, "title") + "|" + Json.Text(row, "detail");
+                if (kind != "approval" && kind != "question") continue;
+                needs.Add(key);
+                if (!needing.Contains(key)) { fresh++; need = need ?? row; }
+            }
+            foreach (var row in Json.Rows(value, "just_ended"))
+            {
+                string key = Json.Text(row, "key");
+                ends.Add(key);
+                if (!ended.Contains(key)) end = end ?? row;
+            }
+            bool first = !listening;
+            needing = needs;
+            ended = ends;
+            listening = true;
+            if (first || (Visible && ContainsFocus)) return;
+            // Notices aren't left out of screen shares the way this window is, so they only say what it's about if you've allowed captures.
+            if (need != null)
+            {
+                string who = Json.Text(need, "source");
+                object labels, label;
+                if (value.TryGetValue("labels", out labels) && labels is Dictionary<string, object> && ((Dictionary<string, object>)labels).TryGetValue(who, out label) && label is string) who = (string)label;
+                string about = Json.Text(need, "session").Length > 0 ? Json.Text(need, "detail") : Json.Text(need, "title");
+                Tell(fresh == 1 ? who + " needs you" : fresh + " things need you", place.Exclude || about.Length == 0 ? "Open Chaser to answer." : about);
+            }
+            else if (end != null && (!Visible || level == "icon")) Tell("Chaser: " + Json.Text(end, "words").ToLowerInvariant(), place.Exclude ? "Open Chaser to read it." : Json.Text(end, "title"));
+        }
+
+        void Paint(string next)
+        {
+            string key = next + badge;
+            if (key == tone) return;
+            tone = key;
+            Color colour = next == "human" ? Color.FromArgb(240, 180, 90) : next == "live" ? Color.FromArgb(57, 230, 210) : next == "blocked" ? Color.FromArgb(255, 107, 134) : Color.FromArgb(44, 92, 79);
+            int border = colour.R | (colour.G << 8) | (colour.B << 16);
+            Native.DwmSetWindowAttribute(Handle, 34, ref border, 4);
+            using (var picture = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(picture))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.DrawIcon(baseIcon, new Rectangle(0, 0, 32, 32));
+                    if (next != "idle")
+                    {
+                        using (var ring = new SolidBrush(Ink)) g.FillEllipse(ring, 16, 16, 16, 16);
+                        using (var dot = new SolidBrush(colour)) g.FillEllipse(dot, 18, 18, 12, 12);
+                    }
+                }
+                IntPtr handle = picture.GetHicon();
+                Icon old = tray.Icon;
+                tray.Icon = (Icon)Icon.FromHandle(handle).Clone();
+                Native.DestroyIcon(handle);
+                if (old != null && old != baseIcon) old.Dispose();
+            }
+            string words = next == "human" ? "needs you" + (badge.Length > 0 ? " (" + badge + ")" : "") : next == "live" ? "is working" : next == "blocked" ? "isn't answering" : "is ready";
+            tray.Text = "Chaser " + words;
+            waitingItem.Text = "Chaser " + words;
+        }
+
+        void Tell(string title, string text) { tray.ShowBalloonTip(6000, title, text, ToolTipIcon.None); }
+
+        // --- The tray and the shortcuts --------------------------------------------------------------------
+
+        void BuildTray()
+        {
+            var menu = new ContextMenuStrip();
+            waitingItem = new ToolStripMenuItem("Chaser") { Enabled = false };
+            menu.Items.Add(waitingItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Open", null, delegate { SetLevel("panel", true); Reveal(true); });
+            menu.Items.Add("Fill the screen", null, delegate { SetLevel("full", true); Reveal(true); });
+            menu.Items.Add("Make small", null, delegate { SetLevel("bar", true); Reveal(false); });
+            menu.Items.Add("Just the icon", null, delegate { SetLevel("icon", true); Reveal(false); });
+            menu.Items.Add("Hide", null, delegate { Conceal(true); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Stop everything Chaser is doing", null, delegate { StopAll(); });
+            excludeItem = new ToolStripMenuItem("Leave out of screenshots and screen shares") { Checked = place.Exclude, CheckOnClick = true };
+            excludeItem.CheckedChanged += delegate { place.Exclude = excludeItem.Checked; place.Save(); ApplyExclusion(); };
+            menu.Items.Add(excludeItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Close the overlay", null, delegate { Quit(); });
+            tray.ContextMenuStrip = menu;
+            tray.Icon = baseIcon;
+            tray.Text = "Chaser";
+            tray.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { if (Visible) Conceal(true); else Reveal(true); } };
+            tray.BalloonTipClicked += delegate { if (waiting > 0 && (level == "icon" || level == "bar")) SetLevel("panel", false); Reveal(true); };
+            tray.Visible = true;
+        }
+
+        void ApplyExclusion()
+        {
+            if (IsHandleCreated) Native.SetWindowDisplayAffinity(Handle, place.Exclude ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
+        }
+
+        static readonly Dictionary<string, uint> NamedKeys = new Dictionary<string, uint> {
+            { "SPACE", 0x20 }, { "PAUSE", 0x13 }, { "HOME", 0x24 }, { "END", 0x23 }, { "INSERT", 0x2D }, { "DELETE", 0x2E }, { "PAGEUP", 0x21 }, { "PAGEDOWN", 0x22 } };
+
+        static bool Parse(string chord, out uint mods, out uint key)
+        {
+            mods = 0x4000;  // no repeat while held down
+            key = 0;
+            foreach (string raw in chord.Split('+'))
+            {
+                string part = raw.Trim().ToUpperInvariant();
+                if (part == "CTRL") mods |= 2;
+                else if (part == "ALT") mods |= 1;
+                else if (part == "SHIFT") mods |= 4;
+                else if (NamedKeys.ContainsKey(part)) key = NamedKeys[part];
+                else if (part.Length == 1 && (char.IsDigit(part[0]) || (part[0] >= 'A' && part[0] <= 'Z'))) key = part[0];
+                else if (part.Length > 1 && part[0] == 'F') { int n; if (int.TryParse(part.Substring(1), out n) && n > 0 && n < 12) key = (uint)(0x6F + n); }
+            }
+            return key != 0 && (mods & 3) == 3;
+        }
+
+        string ChordOf(string name) { foreach (HotKey k in keys) if (k.Name == name) return k.Chord; return "the summon keys"; }
+
+        /// <summary>Hold the summon, stop and talk keys. Take over is left alone until Chaser can use the mouse and keyboard.</summary>
+        void HoldKeys()
+        {
+            foreach (HotKey old in keys) if (old.Held) Native.UnregisterHotKey(Handle, old.Id);
+            keys.Clear();
+            int id = HotSummon;
+            foreach (string name in new[] { "summon", "stop", "stop_fallback", "talk" })
+            {
+                string chord = Json.Text(service.Shortcuts, name);
+                uint mods, key;
+                var row = new HotKey { Id = id++, Name = name, Chord = chord };
+                row.Held = chord.Length > 0 && Parse(chord, out mods, out key) && Native.RegisterHotKey(Handle, row.Id, mods, key);
+                if (name == "talk" && row.Held) { Parse(chord, out mods, out key); talkKey = (int)key; talkMods = mods; }
+                keys.Add(row);
+            }
+        }
+
+        Dictionary<string, object> KeyRows()
+        {
+            var rows = new Dictionary<string, object>();
+            foreach (HotKey k in keys) rows[k.Name] = new Dictionary<string, object> { { "chord", k.Chord }, { "held", k.Held } };
+            return rows;
+        }
+
+        void StopAll()
+        {
+            if (!service.Known) return;
+            Task.Factory.StartNew(delegate
+            {
+                int stopped = -1;
+                try { stopped = service.StopEverything(); } catch (WebException) { } catch (IOException) { }
+                Later(delegate
+                {
+                    if (stopped < 0) Tell("Chaser couldn't be reached", "Its service isn't answering, so nothing could be stopped from here.");
+                    else if (stopped > 0) Tell("Chaser stopped", stopped == 1 ? "One task was stopped." : stopped + " tasks were stopped.");
+                    else Tell("Nothing was running", "Chaser had nothing to stop.");
+                    Send(new Dictionary<string, object> { { "type", "stopped" }, { "count", stopped } });
+                });
+            });
+        }
+
+        // --- The page -------------------------------------------------------------------------------------
+
+        void Send(Dictionary<string, object> message) { Post(Json.Write(message)); }
+
+        void Post(string json) { if (pageReady && view.CoreWebView2 != null) try { view.CoreWebView2.PostWebMessageAsJson(json); } catch (Exception) { } }
+
+        void OnPage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            if (!OwnPage(e.Source)) return;
+            var message = Json.Object(e.WebMessageAsJson);
+            switch (Json.Text(message, "type"))
+            {
+                case "ready":
+                    pageReady = true;
+                    Send(new Dictionary<string, object> { { "type", "level" }, { "level", level } });
+                    Send(new Dictionary<string, object> { { "type", "keys" }, { "keys", KeyRows() } });
+                    lastPoll = DateTime.MinValue;
+                    Poll();
+                    break;
+                case "level": SetLevel(Json.Text(message, "level"), true); break;
+                case "view": viewing = Json.Flag(message, "on", false) && level != "full"; Arrange(); break;
+                case "drag": StartDrag(); break;
+                case "hide": Conceal(true); break;
+                case "start": Reach(true); break;
+                case "keys": RereadKeys(); break;
+                case "talking": HoldEscape(Json.Flag(message, "on", false)); break;
+            }
+        }
+
+        // --- Commands from the terminal, ChaseOS or Personal Command -----------------------------------------
+
+        public string Command(string line)
+        {
+            string answer = null;
+            Invoke((Action)delegate { answer = Json.Write(Obey(Json.Object(line))); });
+            return answer;
+        }
+
+        Dictionary<string, object> Obey(Dictionary<string, object> asked)
+        {
+            string act = Json.Text(asked, "do"), wanted = Json.Text(asked, "level");
+            if (act == "show") { if (wanted.Length > 0) SetLevel(wanted, true); Reveal(Json.Flag(asked, "activate", false)); }
+            else if (act == "hide") Conceal(true);
+            else if (act == "toggle") { if (Visible) Conceal(true); else Reveal(false); }
+            else if (act == "level") { SetLevel(wanted, true); Reveal(false); }
+            else if (act == "capture") { excludeItem.Checked = !Json.Flag(asked, "visible", false); }
+            else if (act == "summon") Summon();
+            else if (act == "quit") BeginInvoke((Action)Quit);
+            else if (act != "status") return new Dictionary<string, object> { { "ok", false }, { "message", "Unknown command" } };
+            Native.RECT rect;
+            Native.GetWindowRect(Handle, out rect);
+            uint affinity;
+            Native.GetWindowDisplayAffinity(Handle, out affinity);
+            return new Dictionary<string, object> {
+                { "ok", true }, { "pid", Process.GetCurrentProcess().Id }, { "level", level }, { "visible", Visible }, { "contact", contact }, { "page", pageReady },
+                { "port", service.Port }, { "waiting", Math.Max(0, waiting) }, { "stepped_aside", yieldedFrom != null || hiddenForPresentation },
+                { "left_out_of_capture", affinity == Native.WDA_EXCLUDEFROMCAPTURE }, { "keys", KeyRows() }, { "screen", TargetScreen().DeviceName }, { "corner", place.Corner },
+                { "scale", ScaleOf(TargetScreen()) }, { "bounds", new[] { rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top } },
+                { "on_top", (Native.GetWindowLongPtr(Handle, Native.GWL_EXSTYLE).ToInt64() & 8) != 0 }, { "message", contact ? "" : reason.Length > 0 ? reason : service.Message } };
+        }
+
+        // --- Windows ------------------------------------------------------------------------------------------
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_HOTKEY)
+            {
+                int which = (int)m.WParam;
+                if (which == HotSummon) Summon(); else if (which == HotTalk) Talk("down"); else if (which == HotCancel || which == HotCancel + 1) Talk("cancel"); else StopAll();
+                return;
+            }
+            if (m.Msg == Native.WM_DPICHANGED) { if (!drag.Enabled) BeginInvoke((Action)Arrange); return; }
+            base.WndProc(ref m);
+            if ((m.Msg == Native.WM_DISPLAYCHANGE || m.Msg == Native.WM_SETTINGCHANGE) && shown && !drag.Enabled) Later(Arrange);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Conceal(true); return; }  // Alt+F4 hides it
+            base.OnFormClosing(e);
+        }
+
+        void Quit()
+        {
+            quitting = true;
+            watch.Stop();
+            held.Stop();
+            HoldEscape(false);
+            foreach (HotKey k in keys) if (k.Held) Native.UnregisterHotKey(Handle, k.Id);
+            if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook);
+            tray.Visible = false;
+            tray.Dispose();
+            view.Dispose();
+            Application.Exit();
+        }
+    }
+
+    static class Program
+    {
+        [STAThread]
+        static int Main(string[] args)
+        {
+            if (args.Length == 3 && args[0] == "--make-icon") return MakeIcon(args[1], args[2]);
+            Options options = Options.Read(args);
+            string channel = options.Channel();
+            bool first;
+            using (var only = new Mutex(true, "Local\\" + channel, out first))
+            {
+                if (!first) { Ask(channel, "{\"do\":\"show\",\"activate\":true}"); return 0; }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                var window = new Window(options);
+                var listener = new Thread(delegate() { Listen(channel, window); }) { IsBackground = true };
+                window.HandleCreated += delegate { if (!listener.IsAlive) listener.Start(); };
+                Application.Run(window);
+                GC.KeepAlive(only);
+            }
+            return 0;
+        }
+
+        static void Ask(string channel, string line)
+        {
+            try
+            {
+                using (var pipe = new NamedPipeClientStream(".", channel, PipeDirection.InOut))
+                {
+                    pipe.Connect(3000);
+                    byte[] data = Encoding.UTF8.GetBytes(line + "\n");
+                    pipe.Write(data, 0, data.Length);
+                    pipe.ReadByte();
+                }
+            }
+            catch (TimeoutException) { }
+            catch (IOException) { }
+        }
+
+        /// <summary>Commands arrive on a pipe only this Windows account can open. They move the window; none can read work or approve it.</summary>
+        static void Listen(string channel, Window window)
+        {
+            var rules = new PipeSecurity();
+            rules.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
+            rules.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
+            while (!window.IsDisposed)
+            {
+                try
+                {
+                    using (var pipe = new NamedPipeServerStream(channel, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.None, 4096, 4096, rules))
+                    {
+                        pipe.WaitForConnection();
+                        var line = new List<byte>();
+                        int next;
+                        while (line.Count < 4096 && (next = pipe.ReadByte()) >= 0 && next != 10) line.Add((byte)next);
+                        byte[] reply = Encoding.UTF8.GetBytes(window.Command(Encoding.UTF8.GetString(line.ToArray())) + "\n");
+                        pipe.Write(reply, 0, reply.Length);
+                        pipe.WaitForPipeDrain();
+                    }
+                }
+                catch (IOException) { Thread.Sleep(200); }
+                catch (UnauthorizedAccessException) { return; }
+                catch (InvalidOperationException) { return; }
+            }
+        }
+
+        /// <summary>Used by the build: the program's own icon, from the approved Chaser picture.</summary>
+        static int MakeIcon(string source, string target)
+        {
+            int[] sizes = { 16, 24, 32, 48, 64, 256 };
+            var images = new List<byte[]>();
+            using (var picture = new Bitmap(source))
+            {
+                int side = Math.Min(picture.Width, picture.Height);
+                var middle = new Rectangle((picture.Width - side) / 2, (picture.Height - side) / 2, side, side);
+                foreach (int size in sizes)
+                using (var small = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+                {
+                    using (var g = Graphics.FromImage(small))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.DrawImage(picture, new Rectangle(0, 0, size, size), middle, GraphicsUnit.Pixel);
+                    }
+                    using (var memory = new MemoryStream()) { small.Save(memory, ImageFormat.Png); images.Add(memory.ToArray()); }
+                }
+            }
+            using (var file = new BinaryWriter(File.Create(target)))
+            {
+                file.Write((short)0); file.Write((short)1); file.Write((short)sizes.Length);
+                int at = 6 + 16 * sizes.Length;
+                for (int i = 0; i < sizes.Length; i++)
+                {
+                    file.Write((byte)(sizes[i] % 256)); file.Write((byte)(sizes[i] % 256)); file.Write((byte)0); file.Write((byte)0);
+                    file.Write((short)1); file.Write((short)32); file.Write(images[i].Length); file.Write(at);
+                    at += images[i].Length;
+                }
+                foreach (byte[] image in images) file.Write(image);
+            }
+            return 0;
+        }
+    }
+}

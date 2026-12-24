@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from chaser_agent import setup_http
+from chaser_agent import attention, panel_http, setup_http
 from chaser_agent import __version__
 from chaser_agent.agent.events import with_io_retry
 from chaser_agent.agent.reasoners import BridgeReasoner
@@ -26,9 +26,19 @@ CONSOLE_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/console/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/console/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/console/look.js": ("look.js", "text/javascript; charset=utf-8"),
+    "/console/look.css": ("look.css", "text/css; charset=utf-8"),
+    "/console/fonts/mona-sans.ttf": ("fonts/mona-sans.ttf", "font/ttf"),
+    "/console/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
+    "/console/panel.css": ("panel.css", "text/css; charset=utf-8"),
+    "/console/voice.js": ("voice.js", "text/javascript; charset=utf-8"),
+    "/console/fonts/geist.woff2": ("fonts/geist.woff2", "font/woff2"),
+    "/console/fonts/geist-mono.woff2": ("fonts/geist-mono.woff2", "font/woff2"),
+    "/console/overlay.js": ("overlay.js", "text/javascript; charset=utf-8"),
+    "/console/overlay.css": ("overlay.css", "text/css; charset=utf-8"),
 }
 # Inline styles and blob frames exist only for showing a saved brief in a sandboxed frame.
-CONSOLE_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self'; connect-src 'self'; frame-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+CONSOLE_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 # About: what the HUD's About section shows. Public facts only, so it loads without the token.
 ABOUT = {
     "product": "Chaser Agent",
@@ -45,6 +55,8 @@ ABOUT = {
 }
 MOTION_FILE = re.compile(r"^/assets/motion/([a-z-]{3,24})\.(png|mp4)$")
 SCHEDULE_RUN = "/v1/agent/schedules/run"
+ATTENTION = "/v1/agent/attention"
+DISMISS = f"{ATTENTION}/dismiss"
 SESSION_ROUTE = re.compile(r"^/v1/agent/sessions/(as-[0-9]{14}-[0-9a-f]{10})(?:/([a-z]+))?(?:/(.+))?$")
 ARTIFACT_TYPES = {
     ".html": "text/html; charset=utf-8", ".json": "application/json; charset=utf-8",
@@ -98,6 +110,9 @@ def handle_get(handler: Any) -> None:
     if parts.path == "/v1/agent/sessions":
         handler._reply(200, {"sessions": runtime.list_sessions()})
         return
+    if parts.path == ATTENTION:
+        handler._reply(200, attention.overview(runtime))
+        return
     if parts.path == "/v1/agent/schedules":
         handler._reply(200, _schedules(runtime))
         return
@@ -107,6 +122,8 @@ def handle_get(handler: Any) -> None:
         handler._reply(200, {"request": request})
         return
     if parts.path.startswith(setup_http.PREFIX) and setup_http.handle_get(handler, runtime):
+        return
+    if panel_http.handle_get(handler, runtime):
         return
     match = SESSION_ROUTE.fullmatch(parts.path)
     if not match:
@@ -151,7 +168,7 @@ def _schedules(runtime: AgentRuntime) -> dict[str, Any]:
 
 def is_agent_post(path: str) -> bool:
     route = urlsplit(path).path
-    return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply", SCHEDULE_RUN} or route in setup_http.POSTS or bool(SESSION_ROUTE.fullmatch(route))
+    return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply", SCHEDULE_RUN, DISMISS} or route in setup_http.POSTS or route in panel_http.POSTS or bool(SESSION_ROUTE.fullmatch(route))
 
 
 def _text(request: dict[str, Any], name: str, *, required: bool = True) -> str | None:
@@ -164,10 +181,10 @@ def _text(request: dict[str, Any], name: str, *, required: bool = True) -> str |
 
 
 def takes_images(path: str) -> bool:
-    """Only creating a session and sending it a message may carry images, so only they get the larger body limit."""
+    """Only creating a session, sending it a message (images) and speaking to it (a recording) get the larger body limit."""
     route = urlsplit(path).path
     match = SESSION_ROUTE.fullmatch(route)
-    return route == "/v1/agent/sessions" or bool(match and match.group(2) == "messages" and not match.group(3))
+    return route in {"/v1/agent/sessions", panel_http.HEAR} or bool(match and match.group(2) == "messages" and not match.group(3))
 
 
 def _images(request: dict[str, Any]) -> list[dict[str, Any]] | None:
@@ -187,9 +204,12 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
     if route in setup_http.POSTS:
         setup_http.handle_post(handler, runtime, request)
         return
+    if route in panel_http.POSTS:
+        panel_http.handle_post(handler, runtime, request)
+        return
     try:
         if route == "/v1/agent/sessions":
-            if set(request) - {"message", "workflow", "reasoner", "title", "withhold_tools", "images", "permission_mode", "set_by", "route_text", "job"}:
+            if set(request) - {"message", "workflow", "reasoner", "title", "withhold_tools", "images", "permission_mode", "set_by", "route_text", "job", "private"}:
                 raise ValueError("Unsupported session fields")
             withheld = request.get("withhold_tools", [])
             if not isinstance(withheld, list) or not all(isinstance(item, str) for item in withheld):
@@ -205,8 +225,12 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
                 set_by=(_text(request, "set_by", required=False) or "local_operator")[:120],
                 route_text=_text(request, "route_text", required=False),
                 job=request.get("job"),
+                private=request.get("private") is True,
             )
             handler._reply(201, snapshot)
+            return
+        if route == DISMISS:
+            handler._reply(200, {"dismissed": attention.dismiss(_text(request, "key") or "")})
             return
         if route == SCHEDULE_RUN:
             if runtime.scheduler is None:

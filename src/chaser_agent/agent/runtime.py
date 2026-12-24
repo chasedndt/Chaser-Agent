@@ -27,7 +27,7 @@ from chaser_agent.agent.events import EventLog, utc_now, with_io_retry
 from chaser_agent.agent.guards import Limits, SpendLedger, spend_stop
 from chaser_agent.agent.protocol import AskHuman, Finish, ReplyRejected, ToolAction, parse_reply
 from chaser_agent.agent.reasoners import Reasoner, ReasonerUnavailable
-from chaser_agent.agent.tooling import AgentTool, Toolbox, ToolContext, ToolFailure, args_digest
+from chaser_agent.agent.tooling import AgentTool, Need, Toolbox, ToolContext, ToolFailure, args_digest
 from chaser_agent.agent.workflow import WorkflowSpec
 from chaser_agent.tools.quarantine import detect_injection_signals
 from chaser_agent.tools.registry import ToolDenied
@@ -102,6 +102,10 @@ class AgentRuntime:
         self.limits = Limits()
         self.spend = SpendLedger(data_dir / "agent" / "spend")
         self.scheduler: Any = None  # agent/schedules.py, set by the service
+        self.memory: Any = None  # memory/book.py, set by the service: what the person chose to have remembered
+        self.browser: Any = None  # browser/, set by the service
+        # Told when a session starts waiting, hears back, finishes or is stopped: (session_id, status). Used to hand a web page back.
+        self.watchers: list[Any] = []
         # The owner's preferred route, tried first when a session asks for "auto". A pack may set it; the guard still applies.
         self.default_reasoner: str | None = None
         # Where this service runs. A plan sign-in only answers on the person's own computer, never on a hosted machine.
@@ -182,8 +186,12 @@ class AgentRuntime:
         standing_grant: dict[str, Any] | None = None,
         route_text: str | None = None,
         job: dict[str, Any] | None = None,
+        private: bool = False,
     ) -> dict[str, Any]:
+        """Start a task. A private one uses no memory, suggests none, and doesn't know what's typed in About you."""
         message = self._clean_message(message)
+        if private:
+            withhold_tools = withhold_tools | {tool for tool in self.toolbox.ids() if tool.startswith("memory_")}
         if permission_mode not in PERMISSION_MODES:
             raise ValueError(f"permission_mode must be one of {', '.join(PERMISSION_MODES)}")
         if schedule and permission_mode == "bypass":
@@ -223,6 +231,7 @@ class AgentRuntime:
             "grants": grants,
             "transcript": [{"role": "user", "text": message}],
             "permission_mode": permission_mode,
+            "private": private,
             "always_allow": [],
             "turn": 1,
             "steps_used": 0,
@@ -258,6 +267,7 @@ class AgentRuntime:
             if images:
                 session["transcript"][-1]["images"] = self._store_images(session, images)
             self._save(session)
+            self._cancels[session_id] = Event()
         if start:
             self._start(session_id)
         return self.snapshot(session_id)
@@ -344,6 +354,8 @@ class AgentRuntime:
                            repeat_counts={}, loop_denials=0, objective=None, objective_retries=0, objective_best=None)
             self._logs[session_id].append("message", text=message, turn=session["turn"])
             self._save(session)
+            self._cancels[session_id] = Event()
+        self._tell(session_id, "answered")
         self._start(session_id)
         return self.snapshot(session_id)
 
@@ -361,6 +373,8 @@ class AgentRuntime:
             session.update(pending=None, status="queued", objective=None, objective_retries=0, objective_best=None)
             self._logs[session_id].append("question_answered", question_id=question_id, answer_id=answer_id, text=text)
             self._save(session)
+            self._cancels[session_id] = Event()
+        self._tell(session_id, "answered")
         self._start(session_id)
         return self.snapshot(session_id)
 
@@ -379,28 +393,38 @@ class AgentRuntime:
             self._logs[session_id].append(
                 "approval_decided", approval_id=approval_id, digest=digest, decision=decision, decided_by=decided_by,
             )
-            known = self.toolbox.get(pending["tool"])
-            external = known is not None and known.side_effect_class == "external_effect"
-            if remember and decision == "approve" and external:
+            tool = self.toolbox.get(pending["tool"])
+            approved = decision == "approve" and tool is not None
+            external = tool is not None and tool.side_effect_class == "external_effect"
+            by_rule = external and tool.on_approved is not None and bool(pending.get("remember"))
+            if remember and decision == "approve" and external and not by_rule:
                 # Each call that reaches beyond this computer needs its own yes; "always allow" is refused and recorded.
                 self._logs[session_id].append("tool_always_allow_refused", tool=pending["tool"], decided_by=decided_by,
                                               reason="external_effect tools need a yes on every call")
-            elif remember and decision == "approve" and pending["tool"] not in session.setdefault("always_allow", []):
+            elif remember and decision == "approve" and not external and pending["tool"] not in session.setdefault("always_allow", []):
                 session["always_allow"].append(pending["tool"])
                 self._logs[session_id].append("tool_always_allowed", tool=pending["tool"], decided_by=decided_by)
+            if approved:
+                session["mood"] = "approved"
             self._save(session)
-        tool = self.toolbox.get(pending["tool"])
-        if decision == "approve" and tool is not None:
-            session["mood"] = "approved"
-            self._execute(session, tool, pending["args"], pending["call_id"])
+            # Stop has something to set from this moment, before the approved action has even begun.
+            self._cancels[session_id] = Event()
+        self._tell(session_id, "working")
+        if approved:
+            if tool.on_approved is not None:
+                saved = tool.on_approved(pending, session_id, decided_by, remember and by_rule)
+                if saved:
+                    self._logs[session_id].append("rule_saved", tool=pending["tool"], rule=saved, decided_by=decided_by)
+            # The action runs on the session's own thread, under the same Stop as everything after it.
+            self._start(session_id, approved=(tool, pending["args"], pending["call_id"]))
         else:
             self._observe(
                 session, pending["tool"], pending["call_id"], "denied",
                 "The operator rejected this exact request. Do not retry it in the same form.",
             )
-        with self._lock:
-            self._save(session)
-        self._start(session_id)
+            with self._lock:
+                self._save(session)
+            self._start(session_id)
         return self.snapshot(session_id)
 
     def cancel(self, session_id: str) -> dict[str, Any]:
@@ -414,7 +438,15 @@ class AgentRuntime:
                     session.update(status="cancelled", pending=None)
                     self._logs[session_id].append("cancelled", reason="operator")
                     self._save(session)
+        self._tell(session_id, "cancelled")
         return self.snapshot(session_id)
+
+    def _tell(self, session_id: str, status: str) -> None:
+        for watcher in self.watchers:
+            try:
+                watcher(session_id, status)
+            except Exception:  # noqa: BLE001 - a watcher's fault must not hold up a stop or an answer
+                pass
 
     def wait(self, session_id: str, timeout: float = 30.0) -> None:
         thread = self._threads.get(session_id)
@@ -461,6 +493,8 @@ class AgentRuntime:
                 "schedule": session.get("schedule"),
                 "delivery": session.get("delivery"),
                 "standing_grant": (session.get("standing_grant") or {}).get("tools"),
+                "memories": list(session.get("memories") or []),
+                "private": bool(session.get("private")),
                 "events": len(self._logs[session_id]),
             }
 
@@ -476,6 +510,24 @@ class AgentRuntime:
     def events(self, session_id: str, after: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         self._get(session_id)
         return self._logs[session_id].after(max(0, after), max(1, min(limit, 1000)))
+
+    def receipts(self, session_id: str = "") -> Any:
+        """(session, its events) for every session, the most recently touched first: for the record (agent/record.py)."""
+        with self._lock:
+            rows = [self._get(session_id)] if session_id else list(self._sessions.values())
+            rows = [{key: row[key] for key in ("id", "title", "created_at", "updated_at")} for row in rows]
+        for row in sorted(rows, key=lambda row: row["updated_at"], reverse=True):
+            yield row, self._logs[row["id"]].after(0, 100_000)
+
+    def receipt_files(self) -> list[tuple[dict[str, Any], Path]]:
+        with self._lock:
+            return [({"id": row["id"], "title": row["title"]}, self._logs[row["id"]].path) for row in self._sessions.values()]
+
+    def asks(self) -> list[dict[str, Any]]:
+        """What was first asked in each session, for suggestions (agent/suggestions.py)."""
+        with self._lock:
+            return [{**{key: row.get(key) for key in ("id", "title", "status", "workflow_id", "created_at", "updated_at", "schedule")},
+                     "first_ask": row["transcript"][0]["text"]} for row in self._sessions.values() if row.get("transcript")]
 
     def artifacts(self, session_id: str) -> list[dict[str, Any]]:
         self._get(session_id)
@@ -578,19 +630,28 @@ class AgentRuntime:
             return "approved"
         return MOTION_BY_STATE.get(session["status"], "dormant")
 
-    def _start(self, session_id: str) -> None:
+    def _start(self, session_id: str, approved: tuple[AgentTool, dict[str, Any], str] | None = None) -> None:
+        existing = self._threads.get(session_id)
+        if existing is not None and existing is not threading.current_thread():
+            existing.join(5)  # it has already saved that it's waiting or done, and is only closing down
         with self._lock:
             existing = self._threads.get(session_id)
             if existing is not None and existing.is_alive() and existing is not threading.current_thread():
                 raise Conflict("This session is already running")
-            self._cancels[session_id] = Event()
-            thread = threading.Thread(target=self._drive_guarded, args=(session_id,), daemon=True, name=f"chaser-{session_id}")
+            self._cancels.setdefault(session_id, Event())
+            thread = threading.Thread(target=self._drive_guarded, args=(session_id, approved), daemon=True, name=f"chaser-{session_id}")
             self._threads[session_id] = thread
             thread.start()
 
-    def _drive_guarded(self, session_id: str) -> None:
+    def _drive_guarded(self, session_id: str, approved: tuple[AgentTool, dict[str, Any], str] | None = None) -> None:
         session = self._get(session_id)
         try:
+            if approved is not None:
+                if not self._cancels[session_id].is_set():
+                    self._execute(session, *approved)
+                if self._cancels[session_id].is_set():
+                    self._finish(session, "cancelled")
+                    return
             self._drive(session)
         except Exception as exc:  # Keep the failure visible rather than dying silently.
             (self._folder(session_id) / "loop-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
@@ -658,6 +719,7 @@ class AgentRuntime:
             self._logs[session["id"]].append("turn_finished", status=status, answer=answer, error=error, steps=session["steps_used"],
                                              objective=session.get("objective"), route=session.get("route"), cost=session.get("cost"))
             self._save(session)
+        self._tell(session["id"], status)
 
     def _drive(self, session: dict[str, Any]) -> None:
         session_id = session["id"]
@@ -677,8 +739,10 @@ class AgentRuntime:
             session["route"] = choice.as_record()
             self._logs[session_id].append("route_chosen", **choice.as_record())
         grants = frozenset(session["grants"])
+        memories = self._recall(session)
         system = build_system_prompt(
             catalogue=self.toolbox.catalogue(grants), workflow_title=workflow.title, instructions=workflow.instructions,
+            memories=memories,
         )
         limit = getattr(reasoner, "max_context_chars", MAX_CONTEXT_CHARS) - len(system)
         started = time.monotonic()
@@ -785,6 +849,23 @@ class AgentRuntime:
             with self._lock:
                 self._save(session)
 
+    def _recall(self, session: dict[str, Any]) -> list[dict[str, Any]]:
+        """The kept memories that bear on this turn. The receipt says which and why, by id, so deleting one deletes its words."""
+        if self.memory is None or session.get("private"):
+            return []
+        try:
+            rows = self.memory.relevant(session["goal"])
+        except Exception:  # noqa: BLE001 - a fault in memory must not stop the work
+            return []
+        used = [{"id": row["id"], "why": row["why"]} for row in rows]
+        if used != (session.get("memories") or []):
+            with self._lock:
+                session["memories"] = used
+                self._logs[session["id"]].append("memories_used", memories=used, turn=session["turn"])
+                self._save(session)
+            self.memory.mark_used(session["id"], used)
+        return rows
+
     def _reject_reply(self, session: dict[str, Any], step: int, text: str, sha: str, exc: ReplyRejected) -> None:
         with self._lock:
             session["invalid_replies"] += 1
@@ -816,6 +897,7 @@ class AgentRuntime:
                     })
                     self._logs[session_id].append("question_asked", question_id=question_id, question=action.question, kind=action.kind, options=list(action.options), objective=session.get("objective"))
                     self._save(session)
+                self._tell(session_id, "awaiting_human")
                 return True
             assert isinstance(action, ToolAction)
             call_id = f"c{step:04d}-{index + 1}"
@@ -854,8 +936,21 @@ class AgentRuntime:
                 self._observe(session, action.tool, call_id, "denied",
                               "Refused (plan_mode): this session may only read and plan. Describe what you would do instead.", record=False)
                 continue
+            need: Need | None = None
+            if tool.need is not None:
+                try:
+                    need = tool.need(action.args, session_id)
+                except ToolDenied as denial:
+                    with self._lock:
+                        session["denied_calls"] += 1
+                    self._logs[session_id].append("tool_denied", call_id=call_id, tool=action.tool, reason=denial.reason_code, message=denial.message)
+                    self._observe(session, action.tool, call_id, "denied", f"Refused ({denial.reason_code}): {denial.message}. Nothing ran.", record=False)
+                    continue
             with self._lock:
                 session["tool_counts"][tool.tool_id] = session["tool_counts"].get(tool.tool_id, 0) + 1
+            if need is not None and not need.person:
+                self._execute(session, tool, action.args, call_id, need)
+                continue
             granted = self._standing_grant(session, tool.tool_id)
             auto = mode == "bypass" or tool.tool_id in session.get("always_allow", []) or granted
             # An external_effect call always waits for a person: bypass, "always allow" and standing grants don't cover it.
@@ -868,19 +963,23 @@ class AgentRuntime:
                                               decided_by=f"automatic ({policy})", automatic=True)
                 self._execute(session, tool, action.args, call_id)
                 continue
-            if tool.requires_approval:
+            if tool.requires_approval or need is not None:
                 digest = args_digest(tool.tool_id, action.args)
                 approval_id = f"ap-{secrets.token_hex(6)}"
                 with self._lock:
                     session.update(status="awaiting_approval", pending={
                         "kind": "approval", "id": approval_id, "tool": tool.tool_id, "args": action.args,
                         "digest": digest, "call_id": call_id, "description": tool.description, "at": utc_now(),
+                        **({"words": need.words, "reason": need.reason, "site": need.site, "remember": need.remember} if need is not None
+                           else {"words": tool.ask_label} if tool.ask_label else {}),
                     })
-                    self._logs[session_id].append("approval_requested", approval_id=approval_id, tool=tool.tool_id, args=action.args, digest=digest, call_id=call_id)
+                    self._logs[session_id].append("approval_requested", approval_id=approval_id, tool=tool.tool_id, args=action.args, digest=digest, call_id=call_id,
+                                                  **({"words": need.words, "site": need.site, "why": need.reason} if need is not None else {}))
                     dropped = [a.tool for a in actions[index + 1 :] if isinstance(a, ToolAction)]
                     if dropped:
                         session["transcript"].append({"role": "note", "text": f"These calls in the same reply did not run while approval is pending: {dropped}."})
                     self._save(session)
+                self._tell(session_id, "awaiting_approval")
                 return True
             self._execute(session, tool, action.args, call_id)
         return False
@@ -973,12 +1072,13 @@ class AgentRuntime:
             self._save(session)
         return None if retry else chosen
 
-    def _execute(self, session: dict[str, Any], tool: AgentTool, args: dict[str, Any], call_id: str) -> None:
+    def _execute(self, session: dict[str, Any], tool: AgentTool, args: dict[str, Any], call_id: str, need: Need | None = None) -> None:
         session_id = session["id"]
         with self._lock:
             session["status"] = "running_tool"
             self._save(session)
-        self._logs[session_id].append("tool_started", call_id=call_id, tool=tool.tool_id, side_effect=tool.side_effect_class, args=args)
+        self._logs[session_id].append("tool_started", call_id=call_id, tool=tool.tool_id, side_effect=tool.side_effect_class, args=args,
+                                      **({"words": need.words, "site": need.site, "covered_by": need.reason} if need is not None else {}))
 
         def set_mood(mood: str) -> None:
             if mood in MOODS:

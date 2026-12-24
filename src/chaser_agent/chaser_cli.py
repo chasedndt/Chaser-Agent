@@ -9,9 +9,11 @@
     chaser doctor          pre-flight checks (--online also checks the key, --fix creates the folder)
     chaser model           choose the AI provider and model (ChaseOS Cloud recommended; any works)
     chaser key             add, check or remove the ChaseOS Cloud key (never shown)
-    chaser shortcuts       the keys that stop Chaser or take over
+    chaser shortcuts       the keys that open Chaser, stop it or take over
     chaser mcp             tools from MCP servers (add, list, tools, remove), allowlisted and approval-governed
     chaser open            the HUD
+    chaser overlay         Chaser on screen in every app: icon, bar, panel or full (Windows)
+    chaser attention       what other agents on this computer need from you, in one list
     chaser ask "..."       give Chaser a task and follow it
     chaser schedule        recurring tasks at set times, delivered to a channel (add, list, history, run-now, remove)
     chaser help            every command
@@ -34,6 +36,7 @@ from typing import Any
 
 from chaser_agent import (channels, chaser_home, chaser_work, cloud_key, gateway_service, model_providers as providers, setup_checks, shortcuts, terminal_art, terminal_theme,
                           terminal_ui)
+from chaser_agent.attention import asked_for
 
 PASS_THROUGH = {"ask", "open", "decide", "agent-status", "reasoner"}
 # The one line under the greeting on the home screen.
@@ -520,12 +523,14 @@ def step_name(settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def show_shortcuts(settings: dict[str, Any]) -> None:
-    words = {"free": paint("free", "ok"), "taken": paint("taken by another app", "warn"), "unknown": paint("not checked here", "dim"), "invalid": paint("can't be used", "fail")}
-    for item in shortcuts.overview(settings["shortcuts"]):
+    from chaser_agent.overlay import launcher
+
+    words = {"held": paint("on", "ok"), "free": paint("free", "ok"), "taken": paint("taken by another app", "warn"), "unknown": paint("not checked here", "dim"), "invalid": paint("can't be used", "fail")}
+    for item in shortcuts.overview(settings["shortcuts"], launcher.held_keys()):
         keys = " + ".join(item["keys"]) if item["keys"] else item["chord"]
         print(f"  {item['title']:<36} {keys:<24} {words[item['state']]}")
     print(paint("  Take over also happens the moment you move the mouse or type. Only you can resume.", "dim"))
-    print(paint("  Chaser holds these keys once it can use the mouse and keyboard. Change them: chaser shortcuts set", "dim"))
+    print(paint("  Open and Stop work in every app while the overlay is on. Change them: chaser shortcuts set", "dim"))
 
 
 def _offer_chaseos(found: dict[str, Any]) -> bool:
@@ -1015,18 +1020,21 @@ def run_home(_: argparse.Namespace) -> int:
 HELP = (
     ("Start", (("chaser", "the home screen"), ("chaser onboard", "first-run setup"),
                ("chaser chat [message]", "talk to Chaser; --image FILE, --mode plan|bypass"), ("chaser ask \"task\"", "give Chaser a task and follow it"),
-               ("chaser open", "the HUD"))),
+               ("chaser open", "the HUD"), ("chaser overlay", "Chaser on screen in every app: icon, bar, panel, full, hide, close"))),
     ("Run", (("chaser gateway", "start Chaser in the background (stop, restart, run)"),
              ("chaser gateway install", "start at sign-in (uninstall to stop)"), ("chaser status", "running, model, routes, what's waiting"),
              ("chaser logs [-f]", "the service log"))),
-    ("Work", (("chaser waiting", "what needs your answer or your yes"), ("chaser sessions", "recent work and where each stands"),
+    ("Work", (("chaser waiting", "what needs your answer or your yes"), ("chaser attention", "what your other agents need; setup AGENT to connect one"), ("chaser sessions", "recent work and where each stands"),
               ("chaser stop", "stop every task now; the kill switch"),
               ("chaser approve [SESSION]", "say yes, signed with your name"), ("chaser reject [SESSION]", "say no, signed with your name"),
               ("chaser receipt [SESSION]", "check the hash chain; who approved what; what it wrote"),
+              ("chaser record [--find WORDS]", "everything it did, where it went, who said yes, what was refused"),
+              ("chaser memory", "what it remembers about you: add, edit, delete, pause"),
+              ("chaser sites", "which websites it may use: allow, ask or block"),
               ("chaser schedule add WHEN MESSAGE", "a recurring task, such as a morning briefing; --channel, --grant TOOL"),
               ("chaser schedule [list|history|run-now|remove]", "what's scheduled, past runs, start one now"))),
     ("Set up", (("chaser model", "choose the AI provider and model"), ("chaser model reserve", "up to 4 backups if the main key fails"), ("chaser channels", "Telegram, Discord, Slack, email, Signal, Matrix; owner-only"), ("chaser voice", "speak to Chaser, offline"), ("chaser mcp", "tools from MCP servers, allowlisted; acting tools ask every call"), ("chaser key", "the ChaseOS Cloud key"),
-                ("chaser setup [section]", "every setting from a menu"), ("chaser shortcuts", "the stop and take-over keys"),
+                ("chaser setup [section]", "every setting from a menu"), ("chaser shortcuts", "the open, stop and take-over keys"),
                 ("chaser doctor [--online] [--fix]", "pre-flight checks; --security for exposure, keys and caps"),
                 ("chaser limits", "spend caps, loop guard, approval timeout"))),
     ("Help", (("chaser help [command]", "this, or one command's options"), ("chaser version", "the installed version"))),
@@ -1143,7 +1151,10 @@ def run_decision(args: argparse.Namespace) -> int:
         return 3
     pending = snap["pending"]
     print(paint(f"  {snap.get('title')}", "head"))
-    print(f"  wants to run {paint(str(pending.get('tool')), 'head')} with:")
+    print(f"  {asked_for(pending)}")
+    if pending.get("reason"):
+        print(paint(f"  Asks because: {pending['reason']}", "dim"))
+    print(paint(f"  {pending.get('tool')}, with exactly this:", "dim"))
     for line in json.dumps(pending.get("args") or {}, ensure_ascii=False, indent=1).splitlines()[:30]:
         print(paint("    " + line, "dim"))
     print(paint(f"  digest {pending.get('digest')}", "dim"))
@@ -1665,7 +1676,7 @@ def build_parser() -> argparse.ArgumentParser:
     key = sub.add_parser("key", help="The ChaseOS Cloud key: status, add, check, remove.")
     key.add_argument("action", nargs="?", default=None, choices=["status", "add", "check", "remove"])  # None: plain `chaser key`
     key.set_defaults(func=run_key)
-    keys = sub.add_parser("shortcuts", help="The keys that stop Chaser or take over.")
+    keys = sub.add_parser("shortcuts", help="The keys that open Chaser, stop it or take over.")
     keys.add_argument("action", nargs="?", default="show", choices=["show", "set", "reset"])
     keys.add_argument("name", nargs="?", choices=list(shortcuts.NAMES))
     keys.add_argument("chord", nargs="?", help="For example Ctrl+Alt+Shift+X")
@@ -1732,9 +1743,12 @@ def build_parser() -> argparse.ArgumentParser:
     chan.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove", "test", "run"])
     chan.add_argument("platform", nargs="?", choices=sorted(channels.PLATFORMS))
     chan.set_defaults(func=run_channels)
-    from chaser_agent import mcp_cli
+    from chaser_agent import mcp_cli, panel_cli
+    from chaser_agent.overlay import cli as overlay_cli
 
     mcp_cli.add_parser(sub)
+    overlay_cli.add_parsers(sub)
+    panel_cli.add_parsers(sub)
     helper = sub.add_parser("help", help="Every command, or one command's options.")
     helper.add_argument("topic", nargs="?")
     helper.set_defaults(func=lambda a: print_help(a.topic))

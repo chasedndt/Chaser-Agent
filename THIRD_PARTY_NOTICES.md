@@ -27,7 +27,19 @@ The optional local voice-input extra uses `faster-whisper==1.2.1` and
 packages are not bundled in the core repository. Check their installed
 licences and produce the SBOM before packaging a binary distribution.
 
+## The desktop overlay
+
+This repository holds no third-party program files. When the overlay is built, three
+of Microsoft's WebView2 libraries are copied beside it from the computer that builds
+it, with Microsoft's licence (`src/chaser_agent/overlay/native/WEBVIEW2-LICENSE.txt`).
+A private copy (`chaser overlay package`) also includes the Python it was made with,
+under the PSF licence in its `python\LICENSE.txt`, which also covers the libraries
+that Python includes. Neither includes the WebView2 Runtime, which is part of Windows.
+
 ## Bundled assets
 
+- Typefaces: Geist and Geist Mono (`src/chaser_agent/console/fonts/`), © The Geist Project
+  Authors, under the SIL Open Font License 1.1, included beside them as `OFL.txt`. Mona Sans, © GitHub, under the
+  same licence, included as `MONA-SANS-OFL.txt`. All three are shipped unmodified.
 - Models: see `MODEL_LICENSES.md`.
 - Skills: see `SKILL_LICENSES.md`.

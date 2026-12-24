@@ -1,13 +1,19 @@
-// A small always-visible HUD for the agent. It reads the bearer token from its URL fragment,
-// keeps it for this tab only and removes it from the address bar. Everything it shows comes
-// from the session's event log. See docs/01_Product/Chaser-Agent-HUD.md.
+// The conversation, and everything the other parts share: the token, the task on screen and Settings.
+// It reads the bearer token from its URL fragment, keeps it for this tab only and removes it from the address bar.
+// Everything it shows comes from the task's own event log. See docs/01_Product/Chaser-Agent-HUD.md.
 (() => {
   const $ = (id) => document.getElementById(id);
+  const overlay = window.chaserOverlay;  // levels, the shared waiting list and the full view: overlay.js
+  const panel = window.chaserPanel;  // memory, activity, permissions and schedules: panel.js
+  const voice = window.chaserVoice;  // talking and listening: voice.js
+  const look = window.chaserLook;  // the theme, the stage Chaser stands on and the side panels: look.js
+  const { el, button, rich, item, toggle, oneOf } = panel;
   const TOKEN_KEY = 'chaser-agent-token';
-  const COLLAPSED = { width: 420, height: 76 };
-  const EXPANDED = { width: 420, height: 600 };
+  const COLLAPSED = { width: 440, height: 76 };
+  const EXPANDED = { width: 440, height: 640 };
   const VIEWING = { width: 1000, height: 820 };
   const STALE_PLAN_STEPS = 8;
+  const FOLD_OVER = 3;
   const CORNER_SLACK = 8;
   const SIZE_SLACK = 4;
   const TONE = {
@@ -15,29 +21,31 @@
     finished: 'done', failed: 'blocked', budget_stopped: 'blocked', interrupted: 'blocked', cancelled: 'idle',
   };
   const STATUS_TEXT = {
-    queued: 'Starting', reasoning: 'Thinking', running_tool: 'Working', awaiting_human: 'Needs your answer',
-    awaiting_approval: 'Needs your yes', finished: 'Finished', failed: 'Stopped', cancelled: 'Cancelled',
-    budget_stopped: 'Used its budget', interrupted: 'Interrupted',
+    queued: 'Starting', reasoning: 'Thinking', running_tool: 'Working', awaiting_human: 'Has a question',
+    awaiting_approval: 'Needs your yes', finished: 'Finished', failed: 'Stopped', cancelled: 'Stopped by you',
+    budget_stopped: 'Reached its limit', interrupted: 'Interrupted',
   };
   const ACTIVE = new Set(['queued', 'reasoning', 'running_tool']);
   const TOOL_TEXT = {
     chaseos_open_loops: 'Checked what\'s waiting on you', graph_search: 'Searched the knowledge graph', graph_node: 'Read a graph record', graph_source_segments: 'Read a source from the graph',
     library_search: 'Searched the library', read_document: 'Read a document', web_fetch: 'Read a public page',
     workspace_write: 'Saved a working file', workspace_read: 'Opened a working file', workspace_list: 'Listed working files',
-    recall_output: 'Re-read an earlier result', update_plan: 'Updated the plan', memory_search: 'Checked reviewed memory', memory_propose: 'Proposed a memory',
+    recall_output: 'Read an earlier result again', update_plan: 'Updated the plan', memory_search: 'Looked through your memories', memory_propose: 'Suggested a memory',
     mail_accounts: 'Checked mail identities', mail_outbox: 'Checked the outbox', mail_search: 'Searched mail', mail_read: 'Read an email', mail_create_draft: 'Prepared a mail draft, not sent',
     graph_record: 'Recorded this in the knowledge graph',
     // A pack's own tools show the description the pack registered with them; none are named here.
   };
 
   // Rows say what happened. A request hasn't happened yet.
-  const ASK_TEXT = { graph_record: 'Record this in the knowledge graph', mail_create_draft: 'Prepare this mail draft', memory_propose: 'Propose this memory' };
+  const ASK_TEXT = { graph_record: 'Record this in the knowledge graph', mail_create_draft: 'Prepare this mail draft', memory_propose: 'Suggest this memory' };
 
   const hud = $('hud');
-  const suggestionBox = $('suggestions');
   const emptyState = $('empty');
+  const [helloLine, heroState] = [$('hello'), $('hero-state')];  // inside it too
+  const welcome = $('welcome');  // inside it, so not on the page while a task is open
   let token = '';
   let current = null;
+  let shownSession = null;
   let seen = 0;
   let open = false;
   let lastMotion = '';
@@ -45,12 +53,15 @@
   let lastStatus = '';
   let nowLine = '';
   let steps = new Map();
+  let group = null;  // the rows of the turn on screen, folded away once there's an answer
   let effects = {};
+  let examples = [];
   let sized = '';
   let corner = null;
   let polling = false;
   let firstMessage = null;
   let stepsSincePlan = 0;
+  let turnSteps = 0;
   let turnStartedAt = null;
   let startedAt = null;
   let endedAt = null;
@@ -65,7 +76,7 @@
     try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
   }
 
-  async function api(path, body) {
+  async function ask(path, body) {
     const options = { headers: { Authorization: `Bearer ${token}` } };
     if (body !== undefined) {
       options.method = 'POST';
@@ -75,23 +86,19 @@
     const response = await fetch(path, options);
     if (!response.ok) {
       const detail = await response.json().catch(() => ({}));
-      throw new Error((detail.error && detail.error.message) || `Request failed (${response.status})`);
+      throw Object.assign(new Error((detail.error && detail.error.message) || `Request failed (${response.status})`), { code: detail.error && detail.error.code });
     }
-    return response.json();
+    return response;
   }
 
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  }
+  const api = (path, body) => ask(path, body).then((response) => response.json());
 
   function report(error) { $('notice').textContent = error.message; }
 
-  // --- Window size. The pill stays put at the bottom of the screen and the panel opens upward. ---
+  // --- Window size. The bar stays put at the bottom of the screen and the panel opens upward. ---
 
   function fit(size) {
+    if (overlay.sizes()) { overlay.fit(size); return; }  // the overlay program, or a wide window, decides
     const key = `${size.width}x${size.height}`;
     if (key === sized) return;
     if (!window.outerWidth) return;  // A minimized window reports no size. Try again when it's shown.
@@ -117,7 +124,9 @@
     $('panel').hidden = !open;
     $('toggle').setAttribute('aria-expanded', String(open));
     $('drawer').hidden = true;
+    overlay.menu(false);
     if (!open) closeSettings();
+    overlay.opened(open);
     fit(open ? EXPANDED : COLLAPSED);
     if (open) requestAnimationFrame(() => { const box = $('activity'); box.scrollTop = box.scrollHeight; });
   }
@@ -125,19 +134,22 @@
   // --- Character and state. ---
 
   function setMotion(name) {
-    if (name === lastMotion) return;
     lastMotion = name;
-    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const video = $('motion');
-    const image = $('motion-still');
-    video.hidden = still;
-    image.hidden = !still;
-    image.src = `/assets/motion/${name}.png`;
-    if (!still) {
-      video.poster = `/assets/motion/${name}.png`;
-      video.src = `/assets/motion/${name}.mp4`;
-      video.play().catch(() => {});
-    }
+    look.stage.show((over && over.motion) || name);
+  }
+
+  // Which page is showing, so the layout and the stage can follow: the start page, a task, or one of the other places.
+  function page() {
+    document.body.dataset.page = panel.shown() || !$('settings').hidden ? 'view' : current ? 'task' : 'home';
+    overlay.stand();
+  }
+
+  function hello() {
+    const hour = new Date().getHours();
+    const name = (about && about.call) || (setup && setup.reviewer ? setup.reviewer.split(' ')[0] : '');
+    helloLine.textContent = `${hour < 5 ? 'Still up' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'}${name ? `, ${name}` : ''}`;
+    $('initial').textContent = (name || '?').charAt(0).toUpperCase();
+    $('profile-name').textContent = name || 'Add your name';
   }
 
   function clock(start, end) {
@@ -147,40 +159,75 @@
     return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
   }
 
-  function setNow(text) {
-    nowLine = text;
-    $('now').textContent = text;
-    $('now').title = text;
+  // The line at the top says one thing at a time. While you're talking, that's what it shows.
+  const top = { state: 'Connecting', now: '', tone: 'idle', meta: '' };
+  let over = null;
+
+  function drawTop() {
+    const line = over || top;
+    hud.dataset.tone = line.tone;
+    $('state-text').textContent = line.state;
+    $('now').textContent = line.now;
+    $('now').title = line.now;
+    $('meta').textContent = over ? '' : top.meta;
+    overlay.says(line.state, over ? line.now : top.meta);
+    heroState.replaceChildren(el('b', '', line.state), document.createTextNode(line.now ? `  ${line.now}` : ''));
+    $('meta').title = over ? '' : top.meta;
   }
 
-  // --- Activity. Each row can be opened to see why, what it asked for and what came back. ---
+  function setTop(change) { Object.assign(top, change); drawTop(); }
+
+  function setNow(text) { nowLine = text; setTop({ now: text }); }
+
+  // --- What happened. Each row can be opened to see why, what it asked for and what came back. ---
 
   function summarise(args) {
     if (!args) return '';
-    const value = args.query || args.q || args.url || args.reference || args.path || args.document_path || args.name || args.title || args.subject || args.source || '';
+    const value = args.query || args.q || args.url || args.reference || args.path || args.document_path || args.name || args.title || args.subject || args.source || args.statement || '';
     if (typeof value !== 'string') return '';
     return value.replace(/^https:\/\/(www\.)?/, '');
   }
 
-  function tagFor(tool, status) {
-    if (status === 'denied') return ['REFUSED', 'refused'];
-    if (status && status !== 'ok') return ['FAILED', 'failed'];
-    if (/draft/.test(tool)) return ['DRAFT', 'draft'];
-    if (!status) return ['RUNNING', 'run'];
-    return (effects[tool] || 'read_only') === 'read_only' ? ['READ', 'read'] : ['SAVED', 'save'];
+  function markFor(tool, status) {
+    if (status === 'denied') return 'refused';
+    if (status && status !== 'ok') return 'failed';
+    if (!status) return 'run';
+    if (/^memory_/.test(tool)) return 'memory';
+    if (/draft/.test(tool)) return 'draft';
+    return (effects[tool] || 'read_only') === 'read_only' ? 'read' : 'save';
   }
 
-  function setTag(node, tool, status) {
-    const [text, kind] = tagFor(tool, status);
-    node.className = `tag ${kind}`;
-    node.textContent = text;
-  }
-
-  function appendRow(node) {
+  function append(node, where) {
     const box = $('activity');
     const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    box.append(node);
+    (where || box).append(node);
     if (near) box.scrollTop = box.scrollHeight;
+    return node;
+  }
+
+  function addRow(node) {
+    if (!group) group = append(el('div', 'steps'));
+    return append(node, group);
+  }
+
+  function row(mark, text, small, className) {
+    const node = el(className ? 'button' : 'div', `row${className ? ` ${className}` : ''}`);
+    if (className) node.type = 'button';
+    node.append(el('span', `mark ${mark}`), el('span', 'what', text), el('small', '', small || ''));
+    return node;
+  }
+
+  // Once there's an answer, the steps that led to it fold into one line. Nothing is lost: press it to see them.
+  function fold(box) {
+    if (box.querySelectorAll('.row').length <= FOLD_OVER) return;
+    const count = box.querySelectorAll('.row.step').length;
+    const refused = box.querySelectorAll('.mark.refused').length;
+    const failed = box.querySelectorAll('.mark.failed').length;
+    const words = [stepCount(count), turnStartedAt || startedAt ? clock(turnStartedAt || startedAt, endedAt || new Date().toISOString()) : '', refused && `${refused} refused`, failed && `${failed} didn't work`].filter(Boolean).join(', ');
+    const node = button('fold', words, () => { const folded = box.classList.toggle('folded'); node.setAttribute('aria-expanded', String(!folded)); });
+    node.setAttribute('aria-expanded', 'false');
+    box.prepend(node);
+    box.classList.add('folded');
   }
 
   // A page or notice is mostly one long text field. Shown as JSON, its line breaks would all be \n.
@@ -197,63 +244,54 @@
     }
   }
 
-  function inspect(row, data, thought) {
-    const next = row.nextElementSibling;
+  function inspect(node, data, thought) {
+    const next = node.nextElementSibling;
     if (next && next.classList.contains('inspect')) {
       next.remove();
-      row.setAttribute('aria-expanded', 'false');
+      node.setAttribute('aria-expanded', 'false');
       return;
     }
-    row.setAttribute('aria-expanded', 'true');
+    node.setAttribute('aria-expanded', 'true');
     const box = el('div', 'inspect');
     if (thought) box.append(el('h4', '', 'Why'), el('p', '', thought));
-    box.append(el('h4', '', 'What it asked for'), el('pre', '', JSON.stringify(data.args || {}, null, 1)));
+    if (data.covered_by) box.append(el('h4', '', 'Allowed by'), el('p', '', data.covered_by));
+    if (data.args && Object.keys(data.args).length) box.append(el('h4', '', 'What it asked for'), el('pre', '', JSON.stringify(data.args, null, 1)));
     const result = el('pre', '', 'Loading…');
     box.append(el('h4', '', 'What came back'), result);
-    row.after(box);
+    node.after(box);
     api(`/v1/agent/sessions/${current}/outputs/${data.call_id}`).then((value) => {
       result.textContent = readableOutput(value.text) + (value.total_chars > value.text.length ? `\n…${value.total_chars - value.text.length} more characters` : '');
     }).catch(() => { result.textContent = 'Nothing was recorded for this step.'; });
   }
 
   function addStep(data) {
-    const row = el('button', 'row');
-    row.type = 'button';
-    row.setAttribute('aria-expanded', 'false');
-    const tag = el('span');
-    setTag(tag, data.tool);
-    const what = el('span', 'what');
-    const label = TOOL_TEXT[data.tool] || data.tool;
-    const detail = summarise(data.args);
-    what.append(document.createTextNode(label));
-    if (detail) what.append(document.createTextNode(' '), el('em', '', detail));
-    what.title = detail ? `${label}: ${detail}` : label;
-    row.append(tag, what, el('small', '', ''));
+    const label = data.words || TOOL_TEXT[data.tool] || data.tool;
+    const detail = data.words ? '' : summarise(data.args);
+    const node = row('run', label, '', 'step');
+    node.setAttribute('aria-expanded', 'false');
+    if (detail) node.querySelector('.what').append(document.createTextNode(' '), el('em', '', detail));
     const thought = lastThought;
-    row.addEventListener('click', () => inspect(row, data, thought));
-    appendRow(row);
-    steps.set(data.call_id, { row, tag, tool: data.tool });
+    node.addEventListener('click', () => inspect(node, data, thought));
+    addRow(node);
+    steps.set(data.call_id, { node, tool: data.tool });
     return detail ? `${label}: ${detail}` : label;
   }
 
   function finishStep(data) {
     const step = steps.get(data.call_id);
     if (!step) return;
-    setTag(step.tag, step.tool, data.status);
-    step.row.querySelector('small').textContent = data.seconds ? `${data.seconds.toFixed(1)}s` : '';
+    step.node.querySelector('.mark').className = `mark ${markFor(step.tool, data.status)}`;
+    if (data.status && data.status !== 'ok' && data.status !== 'denied') step.node.querySelector('.what').append(document.createTextNode(' '), el('b', '', 'Didn\'t work'));
+    step.node.querySelector('small').textContent = data.seconds >= 1 ? `${Math.round(data.seconds)}s` : '';
     if (data.injection_signals && data.injection_signals.length) {
-      step.row.after(el('div', 'flag', 'This source tried to give instructions. Treated as data and not followed.'));
+      step.node.after(el('div', 'flag', 'This source tried to give instructions. Treated as data and not followed.'));
     }
+    if (step.tool === 'memory_propose') panel.recount();
   }
 
-  function refusedRow(text) {
-    const row = el('div', 'row quiet');
-    row.append(el('span', 'tag refused', 'REFUSED'), el('span', 'what', text), el('small', '', ''));
-    row.querySelector('.what').title = text;
-    appendRow(row);
-  }
+  function refusedRow(text) { addRow(row('refused', text)).querySelector('.what').prepend(el('b', '', 'Refused '), ''); }
 
-  // --- Which model route took the work, and why. The guard's choice is on every session's receipt; this says it plainly. ---
+  // --- Which model took the work, and why. The guard's choice is on every session's receipt; this says it plainly. ---
 
   const ROUTE_NAMES = {
     'codex-plan': 'your ChatGPT plan', 'claude-cli': 'your Claude plan', 'hermes-text': 'Hermes on your ChatGPT plan',
@@ -280,28 +318,24 @@
     return ROUTE_NAMES[data.reasoner] || KIND_NAMES[data.kind] || data.reasoner;
   }
 
-  function routeRow(tag, kind, text, model) {
-    const row = el('div', 'row route-row');
-    row.append(el('span', `tag ${kind}`, tag), el('span', 'what', text), el('small', '', model || ''));
-    appendRow(row);
-  }
-
   function skipped(data) {
-    const rows = (data.passed_over || []).filter((row) => row.reason !== 'not_ready');
+    const rows = (data.passed_over || []).filter((item) => item.reason !== 'not_ready');
     if (!rows.length) return '';
-    const names = [...new Set(rows.map((row) => ROUTE_NAMES[row.reasoner] || row.reasoner))];
+    const names = [...new Set(rows.map((item) => ROUTE_NAMES[item.reasoner] || item.reasoner))];
     return ` Skipped ${names.join(', ')}: ${WHY[rows[0].reason] || rows[0].reason}.`;
   }
 
   function renderRoute(event) {
     const data = event.data;
     if (event.type === 'route_chosen') {
-      routeRow('ROUTE', 'save', `On ${routeName(data)}: ${WHY[data.reason] || data.reason}.${skipped(data)}`, data.model);
+      overlay.route(`${routeName(data)}${data.model ? `, ${data.model}` : ''}`);
+      addRow(row('read', `On ${routeName(data)}: ${WHY[data.reason] || data.reason}.${skipped(data)}`, data.model));
     } else if (event.type === 'route_fallback') {
       const from = data.fallback_from || {};
-      routeRow('MOVED', 'ask', `${ROUTE_NAMES[from.reasoner] || from.reasoner} ran out of allowance, so ${routeName(data)} took over.`, data.model);
+      overlay.route(`${routeName(data)}${data.model ? `, ${data.model}` : ''}`);
+      addRow(row('yes-mark', `${ROUTE_NAMES[from.reasoner] || from.reasoner} ran out of allowance, so ${routeName(data)} took over.`, data.model));
     } else if (event.type === 'route_changed') {
-      routeRow('ROUTE', 'ask', `The route changed during the work. Now on ${routeName(data)}: ${WHY[data.reason] || data.reason}.${skipped(data)}`, data.model);
+      addRow(row('yes-mark', `The route changed during the work. Now on ${routeName(data)}: ${WHY[data.reason] || data.reason}.${skipped(data)}`, data.model));
     } else if (event.type === 'route_refused') {
       refusedRow(`No model route was allowed: ${WHY[data.code] || data.message}.${skipped(data)}`);
     }
@@ -309,6 +343,7 @@
 
   function renderEvent(event) {
     const data = event.data;
+    overlay.event(event);
     switch (event.type) {
       case 'session_created':
         // The goal line above the list shows the latest message, so one message needs no row of its own.
@@ -316,8 +351,11 @@
         break;
       case 'message':
         turnStartedAt = event.at;
+        turnSteps = 0;
+        endedAt = null;
         if (firstMessage !== null) { $('activity').prepend(el('div', 'said', firstMessage)); firstMessage = null; }
-        appendRow(el('div', 'said', data.text));
+        group = null;
+        append(el('div', 'said', data.text));
         break;
       case 'route_chosen':
       case 'route_fallback':
@@ -335,6 +373,7 @@
           stepsSincePlan = 0;
         } else {
           stepsSincePlan += 1;
+          turnSteps += 1;
           setNow(addStep(data));
         }
         break;
@@ -345,20 +384,26 @@
         refusedRow(`${TOOL_TEXT[data.tool] || data.tool}: ${data.message}`);
         break;
       case 'reply_rejected':
-        refusedRow(`A reply outside the rules (${data.reason}). Nothing ran.`);
+        refusedRow(`a reply outside the rules (${data.reason}). Nothing ran.`);
         break;
       case 'question_answered':
-        appendRow(el('div', 'said', data.text));
+        group = null;
+        append(el('div', 'said', data.text));
         break;
-      case 'approval_decided': {
-        const row = el('div', 'row quiet');
-        row.append(el('span', 'tag ask', data.decision === 'approve' ? 'YOU: YES' : 'YOU: NO'), el('span', 'what', data.decision === 'approve' ? 'Approved that exact request.' : 'Rejected that request.'), el('small', '', ''));
-        appendRow(row);
+      case 'approval_decided':
+        addRow(row('yes-mark', data.decision === 'approve' ? 'You said yes to that exact request.' : 'You said no.'));
         break;
-      }
+      case 'rule_saved':
+        addRow(row('yes-mark', data.rule));
+        break;
       case 'turn_finished':
-        if (data.answer) appendRow(el('div', 'answer', data.answer));
-        else if (data.error) appendRow(el('div', 'answer failed', data.error));
+        endedAt = event.at;
+        if (group) fold(group);
+        group = null;
+        if (data.answer) append(rich(data.answer, 'answer'));
+        else if (data.error) append(el('div', 'answer failed', data.error));
+        if (data.answer && shownSession && shownSession.workflow === 'tidy-memory') append(button('control', 'See what it would change', () => panel.open('memory', { topic: '' })));
+        voice.finished(current, data.answer || data.error, event.at);
         break;
       default:
         break;
@@ -366,6 +411,8 @@
   }
 
   // --- A question or approval stays pinned above the input, and opens the panel by itself. ---
+
+  const asks = (pending) => pending.words || ASK_TEXT[pending.tool] || TOOL_TEXT[pending.tool] || pending.description || pending.tool;
 
   function renderPending(session) {
     const box = $('pending');
@@ -381,40 +428,30 @@
     box.hidden = false;
     box.replaceChildren();
     const body = el('div', 'pending-body');
+    const doing = el('div', 'choices');
     if (pending.kind === 'question') {
-      body.append(el('h3', '', 'Chaser needs something from you'), el('p', '', pending.question));
-      const row = el('div', 'choices');
-      for (const option of pending.options || []) {
-        const choice = el('button', 'control', option);
-        choice.type = 'button';
-        choice.addEventListener('click', () => answer(pending.id, option));
-        row.append(choice);
-      }
+      body.append(el('h3', '', pending.question));
+      for (const option of pending.options || []) doing.append(button('control', option, () => answer(pending.id, option)));
       const input = el('textarea');
       input.rows = 2;
       input.placeholder = 'Your answer';
       input.setAttribute('aria-label', 'Your answer');
-      const send = el('button', 'yes', 'Answer');
-      send.type = 'button';
-      send.addEventListener('click', () => input.value.trim() && answer(pending.id, input.value.trim()));
-      row.prepend(send);
-      box.append(body, input, row);
-    } else {
-      body.append(el('h3', '', 'Say yes to this exact action?'), el('p', '', ASK_TEXT[pending.tool] || TOOL_TEXT[pending.tool] || pending.description || pending.tool));
-      if (pending.args.title) body.append(el('strong', '', pending.args.title));
-      if (pending.args.text) body.append(el('p', '', pending.args.text));
-      const exact = el('details');
-      exact.append(el('summary', '', 'See the exact request'), el('pre', '', JSON.stringify(pending.args, null, 1)));
-      const row = el('div', 'choices');
-      const yes = el('button', 'yes', 'Yes, do this');
-      const no = el('button', 'control', 'No');
-      yes.type = no.type = 'button';
-      yes.addEventListener('click', () => decide(pending, 'approve'));
-      no.addEventListener('click', () => decide(pending, 'reject'));
-      row.append(yes, no);
-      body.append(exact);
-      box.append(body, row);
+      doing.prepend(button('yes', 'Answer', () => input.value.trim() && answer(pending.id, input.value.trim())));
+      box.append(body, input, doing);
+      return;
     }
+    const args = pending.args || {};
+    body.append(el('h3', '', `${asks(pending)}?`));
+    if (pending.reason) body.append(el('p', 'why', `Chaser asks because: ${pending.reason.charAt(0).toLowerCase()}${pending.reason.slice(1)}.`));
+    if (args.title) body.append(el('p', '', args.title));
+    if (args.text) body.append(el('blockquote', '', args.text));
+    const exact = el('details');
+    exact.append(el('summary', '', 'See the exact request'), el('pre', '', JSON.stringify({ tool: pending.tool, ...args }, null, 1)));
+    body.append(exact);
+    doing.append(button('yes', 'Yes, do this', () => decide(pending, 'approve')), button('control', 'No', () => decide(pending, 'reject')));
+    if (pending.remember) doing.append(button('control', pending.remember, () => decide(pending, 'approve', true)));
+    if (/^browser_(?!open)/.test(pending.tool)) doing.append(button('link', 'Show me the page', () => api('/v1/agent/browser/show', { session: current }).catch(report)));
+    box.append(body, doing);
   }
 
   function renderProgress(session) {
@@ -434,16 +471,16 @@
     box.title = plan.map((step, at) => `${at + 1}. ${step.text}`).join('\n');
   }
 
-  function renderMeta(session) {
+  const stepCount = (count) => `${count} step${count === 1 ? '' : 's'}`;
+
+  function metaOf(session) {
     // Problems first: if the line is cut short, it's the clock that goes.
     const parts = [];
     if (session.denied_calls) parts.push(`${session.denied_calls} refused`);
     if (session.tool_failures) parts.push(`${session.tool_failures} failed`);
-    const tools = Object.values(session.tool_counts || {}).reduce((sum, count) => sum + count, 0);
-    if (tools) parts.push(`${tools} step${tools === 1 ? '' : 's'}`);
+    if (turnSteps) parts.push(stepCount(turnSteps));
     if (startedAt) parts.push(clock(startedAt, endedAt));
-    $('meta').textContent = parts.join(' · ');
-    $('meta').title = parts.join(' · ');
+    return parts.join(', ');
   }
 
   async function refreshSession() {
@@ -452,6 +489,7 @@
     const session = await api(`/v1/agent/sessions/${id}`);
     const page = await api(`/v1/agent/sessions/${id}/events?after=${seen}`);
     if (id !== current) return;  // Another session was chosen while this was on its way.
+    shownSession = session;
     // Choosing a session refreshes straight away and the timer can land at the same moment, so skip what's already shown.
     for (const event of page.events) {
       if (event.seq <= seen) continue;
@@ -462,40 +500,41 @@
     const active = ACTIVE.has(session.status);
     startedAt = turnStartedAt || session.created_at;
     endedAt = active || session.pending ? null : session.updated_at;
-    hud.dataset.tone = TONE[session.status] || 'idle';
-    $('state-text').textContent = STATUS_TEXT[session.status] || session.status;
     // The taskbar is all that's left of a minimized window, so a waiting question shows there.
     document.title = session.pending ? `${STATUS_TEXT[session.status]} · Chaser` : 'Chaser';
     setMotion(session.motion);
     $('goal').hidden = false;
     $('goal').textContent = session.goal;
     $('goal').title = session.goal;
-    $('new-work').hidden = false;
     renderPending(session);
     renderProgress(session);
-    renderMeta(session);
     $('stop').hidden = !(active || session.pending);
     $('input').placeholder = session.pending ? 'Answer in the box above' : 'Tell Chaser what to do next';
+    setTop({ tone: TONE[session.status] || 'idle', state: STATUS_TEXT[session.status] || session.status, meta: metaOf(session) });
 
-    if (session.pending) setNow(session.pending.kind === 'question' ? session.pending.question : `${ASK_TEXT[session.pending.tool] || TOOL_TEXT[session.pending.tool] || session.pending.description || session.pending.tool}?`);
-    else if (session.status === 'finished' && session.final_answer) setNow(session.final_answer);
+    if (session.pending) setNow(session.pending.kind === 'question' ? session.pending.question : `${asks(session.pending)}?`);
+    else if (session.status === 'finished' && session.final_answer) setNow(session.final_answer.replace(/[*_`#]+/g, ''));
     else if (session.error && !active) setNow(session.error);
     else if (session.status === 'reasoning' && lastThought) setNow(lastThought);
     else if (!nowLine) setNow(STATUS_TEXT[session.status] || session.status);
 
     // Open by itself only when the state changes to something that needs reading.
     if (session.status !== lastStatus) {
-      if (session.pending || session.status === 'finished' || session.status === 'failed' || session.status === 'budget_stopped') setOpen(true);
+      if (!overlay.quiet && (session.pending || session.status === 'finished' || session.status === 'failed' || session.status === 'budget_stopped')) setOpen(true);
       lastStatus = session.status;
+      overlay.changed();
     }
     if (page.events.length) refreshFiles().catch(() => {});
+    overlay.session(session);
+    if (await panel.session(session)) overlay.redraw();
   }
 
   async function refreshFiles() {
     const { artifacts } = await api(`/v1/agent/sessions/${current}/artifacts`);
-    const button = $('files-button');
-    button.hidden = !artifacts.length;
-    button.textContent = `Files (${artifacts.length})`;
+    const node = $('files-button');
+    node.hidden = !artifacts.length;
+    node.textContent = `Files (${artifacts.length})`;
+    overlay.files(artifacts);
     return artifacts;
   }
 
@@ -511,7 +550,7 @@
 
   async function refreshStatus() {
     const status = await api('/v1/agent/status');
-    effects = Object.fromEntries((status.tools || []).map((row) => [row.tool, row.side_effect]));
+    effects = Object.fromEntries((status.tools || []).map((item) => [item.tool, item.side_effect]));
     // A pack's own tools bring their own words; the core only knows its built-in ones.
     for (const [tool, words] of Object.entries(status.tool_labels || {})) {
       if (words.done) TOOL_TEXT[tool] = words.done;
@@ -524,20 +563,14 @@
       parent.textContent = `Open ${status.parent.label}`;
       parent.hidden = false;
     }
-    if (!suggestionBox.childElementCount) {
-      for (const example of (status.examples || []).slice(0, 3)) {
-        const button = el('button', 'suggestion', example);
-        button.type = 'button';
-        button.addEventListener('click', () => { $('input').value = example; $('input').focus(); });
-        suggestionBox.append(button);
-      }
-    }
+    const first = !examples.length && !$('ideas').childElementCount;
+    examples = status.examples || [];
+    if (first) panel.ideas(examples);
     if (!current) {
-      setMotion(status.motion);
-      hud.dataset.tone = 'idle';
-      $('state-text').textContent = 'Ready';
-      setNow('Tell Chaser what to do.');
-      $('meta').textContent = '';
+      const other = overlay.idle();  // another agent may be the one that's stuck
+      setMotion(other ? 'awaiting-approval' : status.motion);
+      nowLine = '';
+      setTop({ tone: other ? other.tone : 'idle', state: other ? other.state : 'Ready', now: other ? other.now : 'Nothing is waiting on you.', meta: '' });
     }
     return status;
   }
@@ -545,11 +578,13 @@
   function reset() {
     seen = 0;
     steps = new Map();
+    group = null;
+    shownSession = null;
     lastThought = '';
     lastStatus = '';
     nowLine = '';
     firstMessage = null;
-    stepsSincePlan = 0;
+    stepsSincePlan = turnSteps = 0;
     turnStartedAt = null;
     startedAt = endedAt = null;
     $('activity').replaceChildren();
@@ -559,19 +594,28 @@
     $('files-button').hidden = true;
     $('notice').textContent = '';
     $('drawer').hidden = true;
+    panel.session(null);
+    overlay.reset();
   }
 
   function select(id) {
     current = id;
     reset();
+    $('chat').classList.toggle('fresh', !id);
+    $('new-work').hidden = !id;
+    if (panel.shown()) panel.open('');
+    closeSettings();
+    setPrivate(false);
+    if (!id) $('activity').append(emptyState);
+    page();
     if (!id) {
-      $('activity').append(emptyState);
       $('goal').hidden = true;
       $('progress').hidden = true;
       $('stop').hidden = true;
-      $('new-work').hidden = true;
       $('input').placeholder = 'Tell Chaser what to do';
-      lastMotion = '';
+      document.title = 'Chaser';
+      hello();
+      panel.ideas(examples);
     }
     refreshStatus().catch(report);
     refreshSession().catch(report);
@@ -581,63 +625,107 @@
     try { await api(`/v1/agent/sessions/${current}/answers`, { question_id: questionId, answer: text }); await refreshSession(); } catch (error) { report(error); }
   }
 
-  async function decide(pending, decision) {
+  async function decide(pending, decision, remember) {
     // Signed with the name from Settings, so the receipt says who decided. Without one the service records local_operator.
     const decidedBy = setup && setup.reviewer ? `${setup.reviewer} (HUD)` : undefined;
-    try { await api(`/v1/agent/sessions/${current}/approvals`, { approval_id: pending.id, digest: pending.digest, decision, decided_by: decidedBy }); await refreshSession(); } catch (error) { report(error); }
+    try {
+      await api(`/v1/agent/sessions/${current}/approvals`, { approval_id: pending.id, digest: pending.digest, decision, decided_by: decidedBy, remember: remember === true });
+      await refreshSession();
+    } catch (error) { report(error); }
+  }
+
+  // Send words to Chaser and say which task took them. Said aloud while a task runs, they start one alongside it.
+  async function tell(text, spoken) {
+    $('notice').textContent = '';
+    try {
+      if (current) {
+        const session = await api(`/v1/agent/sessions/${current}`);
+        if (spoken && session.pending && session.pending.kind === 'question') { await answer(session.pending.id, text); return current; }
+        if (!(ACTIVE.has(session.status) || session.pending)) {
+          await api(`/v1/agent/sessions/${current}/messages`, { message: overlay.withContext(text) });
+          refreshSession().catch(report);
+          return current;
+        }
+        if (!spoken) { $('notice').textContent = 'Chaser is still on this one. Press New task to start another alongside it, or Stop.'; return null; }
+      }
+      // A person typed or said this, so it's interactive. Who it's for is left to the workflow: client work raises it.
+      const session = await api('/v1/agent/sessions', { message: overlay.withContext(text), job: { interactive: true }, private: isPrivate() });
+      select(session.id);
+      return session.id;
+    } catch (error) { report(error); return null; }
   }
 
   async function send() {
     const box = $('input');
     const text = box.value.trim();
-    if (!text) return;
-    $('notice').textContent = '';
-    try {
-      if (current) {
-        const session = await api(`/v1/agent/sessions/${current}`);
-        if (ACTIVE.has(session.status) || session.pending) { $('notice').textContent = 'Chaser is mid-task. Answer above, or press Stop first.'; return; }
-        await api(`/v1/agent/sessions/${current}/messages`, { message: text });
-      } else {
-        // A person typed this, so it's interactive. Who it's for is left to the workflow: client work raises it.
-        const session = await api('/v1/agent/sessions', { message: text, job: { interactive: true } });
-        select(session.id);
-      }
-      box.value = '';
-      box.style.height = '';
-    } catch (error) { report(error); }
+    if (!text || !(await tell(text, false))) return;
+    box.value = '';
+    grow(box);
   }
 
-  // --- Settings: the Cloud key, your name, the shortcuts and the checks. The first run walks through them. ---
+  // A private task uses no memory and keeps none. It's chosen before a task starts, and lasts for that task.
+  const isPrivate = () => $('private').getAttribute('aria-checked') === 'true';
+  function setPrivate(on) {
+    const node = $('private');
+    node.setAttribute('aria-checked', String(on));
+    node.querySelector('span').textContent = on ? 'Private: no memories used or kept' : 'Private';
+    node.hidden = Boolean(current);
+  }
 
-  const TABS = [['key', 'Cloud key'], ['you', 'Your name'], ['shortcuts', 'Shortcuts'], ['checks', 'Checks']];
+  function grow(box) { box.style.height = 'auto'; box.style.height = box.value ? `${box.scrollHeight}px` : ''; }
+
+  function fill(text, note) {
+    setOpen(true);
+    if (panel.shown()) panel.open('');
+    closeSettings();
+    $('input').value = text;
+    grow($('input'));
+    $('input').focus();
+    if (note) $('notice').textContent = note;
+  }
+
+  // --- Settings: the Cloud key, your name, voice, the shortcuts and the checks. The first run walks through them. ---
+
+  const TABS = [['you', 'You', 'person'], ['memory', 'Memory', 'memory'], ['look', 'Look', 'look'], ['key', 'Thinking', 'spark'], ['voice', 'Voice', 'mic'], ['shortcuts', 'Shortcuts', 'keys'], ['checks', 'Checks', 'check'], ['about', 'About', 'info']];
+  const GUIDE = ['you', 'memory', 'look', 'key', 'shortcuts'].map((id) => TABS.find((tab) => tab[0] === id));
   const KEY_SOURCE = {
     saved: 'In use. Saved for this Windows account only.',
     environment: 'In use. Given by your vault for this session.',
     none: 'Not added yet.',
   };
-  const SHORTCUT_STATE = { free: ['ok', 'Free'], taken: ['warn', 'Taken by another app: pick another'], invalid: ['fail', 'Can\'t be used'], unknown: ['info', 'Not checked here'] };
+  const SHORTCUT_STATE = { held: ['ok', 'On in every app'], free: ['ok', 'Free'], taken: ['warn', 'Taken by another app: pick another'], invalid: ['fail', 'Can\'t be used'], unknown: ['info', 'Not checked here'] };
   const MARK = { ok: '✓', warn: '!', fail: '✗', info: '·' };
   const NAMED_KEYS = { Pause: 'Pause', Home: 'Home', End: 'End', Insert: 'Insert', Delete: 'Delete', PageUp: 'PageUp', PageDown: 'PageDown' };
   let setup = null;
-  let settingsTab = 'key';
+  let settingsTab = 'you';
+  let about = null;  // what they typed about themselves
   let guiding = false;
   let capturing = null;
   let removeArmed = false;
+  let version = '';
 
   async function loadSetup() {
-    setup = await api('/v1/agent/setup');
-    $('welcome').hidden = setup.onboarded;
+    [setup, about] = await Promise.all([api('/v1/agent/setup'), api('/v1/agent/memory/profile').catch(() => null)]);
+    welcome.hidden = setup.onboarded;
+    hello();
+    voice.keys(talkKeys());
     return setup;
   }
 
+  const talkKeys = () => { const found = setup && setup.shortcuts.find((item) => item.name === 'talk'); return found ? found.chord : ''; };
+
   function openSettings(tab, guide) {
     guiding = Boolean(guide);
-    settingsTab = tab || 'key';
+    settingsTab = tab || 'you';
     capturing = null;
     removeArmed = false;
     setOpen(true);
+    if (panel.shown()) panel.open('');
     $('drawer').hidden = true;
     $('settings').hidden = false;
+    page();
+    $('settings-button').setAttribute('aria-current', 'page');
+    $('menu').querySelector('[data-view="chat"]').removeAttribute('aria-current');
     $('settings-title').textContent = guiding ? 'Set up Chaser' : 'Settings';
     renderSettings();
     loadSetup().then(renderSettings).catch(report);
@@ -645,7 +733,11 @@
 
   function closeSettings() {
     capturing = null;
+    if ($('settings').hidden) return;
     $('settings').hidden = true;
+    page();
+    $('settings-button').removeAttribute('aria-current');
+    if (!panel.shown()) $('menu').querySelector('[data-view="chat"]').setAttribute('aria-current', 'page');
   }
 
   function dot(state, text) {
@@ -655,49 +747,41 @@
   }
 
   function renderSettings() {
-    const tabs = $('settings-tabs');
-    tabs.replaceChildren(...TABS.map(([id, label], index) => {
-      const button = el('button', `tab${id === settingsTab ? ' on' : ''}`, guiding ? `${index + 1}. ${label}` : label);
-      button.type = 'button';
-      button.setAttribute('role', 'tab');
-      button.setAttribute('aria-selected', String(id === settingsTab));
-      button.addEventListener('click', () => { settingsTab = id; capturing = null; removeArmed = false; renderSettings(); });
-      return button;
+    const tabs = guiding ? GUIDE : TABS;
+    $('settings-tabs').replaceChildren(...tabs.map(([id, label, picture]) => {
+      const node = button(id === settingsTab ? 'on' : '', label, () => { settingsTab = id; capturing = null; removeArmed = false; renderSettings(); }, '', picture);
+      node.setAttribute('role', 'tab');
+      node.setAttribute('aria-selected', String(id === settingsTab));
+      return node;
     }));
     const body = $('settings-body');
     body.replaceChildren();
     if (!setup) { body.append(el('p', 'hint', 'Loading…')); return; }
-    ({ key: keyTab, you: youTab, shortcuts: shortcutsTab, checks: checksTab })[settingsTab](body);
+    ({ key: keyTab, you: youTab, memory: memoryTab, look: lookTab, shortcuts: shortcutsTab, checks: checksTab, voice: (box) => voice.settings(box, renderSettings), about: aboutTab })[settingsTab](body);
     const foot = $('settings-foot');
     foot.hidden = !guiding;
     if (guiding) {
-      const index = TABS.findIndex(([id]) => id === settingsTab);
-      const back = el('button', 'control', 'Back');
-      back.type = 'button';
-      back.disabled = index === 0;
-      back.addEventListener('click', () => { settingsTab = TABS[index - 1][0]; renderSettings(); });
-      const last = index === TABS.length - 1;
-      const next = el('button', 'yes', last ? 'Finish' : 'Next');
-      next.type = 'button';
-      next.addEventListener('click', async () => {
-        if (!last) { settingsTab = TABS[index + 1][0]; renderSettings(); return; }
+      const index = tabs.findIndex(([id]) => id === settingsTab);
+      const back = button('link', 'Back', () => { settingsTab = tabs[index - 1][0]; renderSettings(); });
+      const last = index === tabs.length - 1;
+      const next = button('main', last ? 'Finish' : 'Next', async () => {
+        if (!last) { settingsTab = tabs[index + 1][0]; renderSettings(); return; }
         try { setup = await api('/v1/agent/setup/profile', { onboarded: true }); } catch (error) { report(error); return; }
-        $('welcome').hidden = true;
+        welcome.hidden = true;
         closeSettings();
-        setNow('Chaser is set up. Tell it what to do.');
         $('input').focus();
       });
-      foot.replaceChildren(el('span', 'hint', `Step ${index + 1} of ${TABS.length}`), el('span', 'grow'), back, next);
+      foot.replaceChildren(next, ...(index ? [back] : []), el('span', 'grow'), el('small', 'quiet', `${index + 1} of ${tabs.length}`));
     }
   }
 
   function keyTab(body) {
     const key = setup.key;
     body.append(
-      el('h3', '', 'ChaseOS Cloud key'),
-      el('p', 'hint', 'Chaser uses ChaseOS Cloud for work it does on its own, metered in credits on your account. The key is encrypted for your Windows account and never shown again.'),
+      el('p', 'big', 'What should Chaser think with?'),
+      el('p', 'hint', 'If Claude Code is installed and signed in, Chaser can use it for tasks you type. For work it does on its own it uses ChaseOS Cloud, paid for in credits on your account.'),
       key.in_use ? dot('ok', KEY_SOURCE[key.source] || KEY_SOURCE.saved)
-        : dot('warn', key.saved ? 'Saved. Chaser uses it the next time it starts.' : KEY_SOURCE.none),
+        : dot('warn', key.saved ? 'Saved. Chaser uses it the next time it starts.' : 'No ChaseOS Cloud key yet.'),
     );
     const form = el('form', 'field');
     const input = el('input');
@@ -707,7 +791,7 @@
     const has = key.in_use || key.saved;
     input.placeholder = has ? 'Paste a new key to replace it' : 'Paste your ChaseOS Cloud key';
     input.setAttribute('aria-label', 'ChaseOS Cloud key');
-    const save = el('button', 'yes', has ? 'Replace' : 'Save key');
+    const save = el('button', 'main', has ? 'Replace' : 'Save key');
     save.type = 'submit';
     form.append(input, save);
     const result = el('p', 'result');
@@ -736,44 +820,72 @@
         result.textContent = error.message;
       }
     });
-    body.append(form, result);
+    body.append(form, result, el('p', 'hint small', 'The key is encrypted for your Windows account and never shown again.'));
     if (key.saved) {
-      const remove = el('button', 'link danger', removeArmed ? 'Click again to remove the key' : 'Remove the saved key');
-      remove.type = 'button';
-      remove.addEventListener('click', async () => {
+      body.append(button('link danger', removeArmed ? 'Press again to remove the key' : 'Remove the saved key', async () => {
         if (!removeArmed) { removeArmed = true; renderSettings(); return; }
         removeArmed = false;
         try { setup.key = (await api('/v1/agent/setup/key/remove', {})).key; renderSettings(); refreshStatus().catch(() => {}); } catch (error) { report(error); }
-      });
-      body.append(remove);
+      }));
     }
-    body.append(el('p', 'hint small', 'No key? Chaser still works with Claude Code if it\'s installed and signed in.'));
   }
 
+  // Who you are, in your own words. Each answer saves when you leave it, and all of them are optional.
   function youTab(body) {
-    body.append(
-      el('h3', '', 'Your name on approvals'),
-      el('p', 'hint', 'Every yes or no you give here is signed with this name, so each receipt shows who decided.'),
-    );
-    const form = el('form', 'field');
-    const input = el('input');
-    input.value = setup.reviewer || '';
-    input.maxLength = 60;
-    input.placeholder = 'Your name';
-    input.setAttribute('aria-label', 'Your name');
-    const save = el('button', 'yes', 'Save');
-    save.type = 'submit';
     const result = el('p', 'result');
-    form.append(input, save);
-    form.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      try {
-        setup = await api('/v1/agent/setup/profile', { reviewer: input.value });
-        result.className = 'result ok';
-        result.textContent = setup.reviewer ? `Approvals will be signed "${setup.reviewer} (HUD)".` : 'Approvals will be signed "local_operator".';
-      } catch (error) { result.className = 'result fail'; result.textContent = error.message; }
-    });
-    body.append(form, result);
+    result.setAttribute('role', 'status');
+    const saved = (words) => { result.className = 'result ok'; result.textContent = words; };
+    const failed = (error) => { result.className = 'result fail'; result.textContent = error.message; };
+    const profile = (change) => api('/v1/agent/memory/profile', change).then((value) => { about = value; hello(); saved('Saved.'); }).catch(failed);
+    const ask1 = (title, note, value, limit, hint, keep, tall) => {
+      const label = el('label', 'ask-you');
+      const input = el(tall ? 'textarea' : 'input');
+      if (!tall) input.type = 'text';
+      input.value = value;
+      input.maxLength = limit;
+      input.placeholder = hint;
+      input.addEventListener('change', () => keep(input.value.trim()));
+      label.append(el('b', '', title), ...(note ? [el('small', '', note)] : []), input);
+      return label;
+    };
+    const mine = about || { call: '', work: '', style: '', more: '', on: true };
+    body.append(
+      el('p', 'big', 'Tell Chaser about you'),
+      el('p', 'hint', 'All of it is optional. It stays on this computer and helps Chaser answer in a way that suits you.'),
+      ask1('What should Chaser call you?', '', mine.call, 60, 'A name or nickname', (call) => profile({ call })),
+      ask1('Your full name', 'Every yes or no you give is signed with it, so each receipt shows who decided.', setup.reviewer || '', 60, 'First and last name', (reviewer) => api('/v1/agent/setup/profile', { reviewer }).then((value) => { setup = value; hello(); saved(reviewer ? `Approvals will be signed "${reviewer}".` : 'Approvals won\'t carry a name.'); }).catch(failed)),
+      ask1('What do you do?', '', mine.work, 200, 'Your work, studies or what you\'re building', (work) => profile({ work })),
+      ask1('How do you like your answers?', '', mine.style, 1000, 'Short, with the reason after. No jargon.', (style) => profile({ style }), true),
+      ask1('Anything else Chaser should know?', 'Leave out anything you wouldn\'t want used. You decide what it may remember in Memory.', mine.more, 1000, 'What you care about, who you work with, what you\'re learning', (more) => profile({ more }), true),
+    );
+    const use = item('Use this in tasks', 'Each task that uses it says so. A private task never does.', toggle(mine.on, 'Use this in tasks', (on) => profile({ on }).then(renderSettings)));
+    use.style.marginTop = '26px';
+    body.append(use, result);
+  }
+
+  function memoryTab(body) { panel.memorySettings(body, async () => { if (settingsTab !== 'memory') return; body.replaceChildren(); await panel.memorySettings(body, async () => renderSettings()); }).catch(report); }
+
+  function lookTab(body) {
+    const now = look.get();
+    const pickTheme = (id) => { look.set({ theme: id }); renderSettings(); };
+    const box = el('div', 'themes');
+    box.setAttribute('role', 'radiogroup');
+    box.setAttribute('aria-label', 'Theme');
+    for (const [id, name, , canvas, frame, first, second] of look.THEMES) {
+      const node = button('theme', '', () => pickTheme(id));
+      node.setAttribute('role', 'radio');
+      node.setAttribute('aria-checked', String(now.theme === id));
+      const picture = el('span');
+      for (const [key, value] of Object.entries({ canvas, frame, first, second })) picture.style.setProperty(`--${key}`, value);
+      picture.append(...Array.from({ length: 5 }, () => el('i')));
+      node.append(picture, el('b', '', name));
+      box.append(node);
+    }
+    body.append(el('p', 'big', 'How should Chaser look?'), box,
+      item('Follow Windows', 'Grove by day, and Grove at night when Windows is dark.', toggle(now.theme === 'auto', 'Follow Windows', (on) => pickTheme(on ? 'auto' : 'grove'))),
+      item('Text size', '', oneOf([['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], now.size, 'Text size', (size) => { look.set({ size }); renderSettings(); })),
+      item('Chaser moves', 'It shows what it\'s doing: thinking, looking, asking, finished. Off keeps it still.', toggle(now.motion !== 'off', 'Chaser moves', (on) => { look.set({ motion: on ? 'on' : 'off' }); renderSettings(); })),
+      item('Side panels', 'Drag their edges to size them. Ctrl+B hides the menu and Ctrl+J the task panel.', button('control', 'Usual sizes', look.sides.reset)));
   }
 
   function chordFrom(event) {
@@ -781,39 +893,38 @@
     if (/^Key[A-Z]$/.test(event.code)) key = event.code.slice(3);
     else if (/^Digit[0-9]$/.test(event.code)) key = event.code.slice(5);
     else if (/^F([1-9]|1[01])$/.test(event.key)) key = event.key;
+    else if (event.code === 'Space') key = 'Space';
     else if (NAMED_KEYS[event.key] || event.code === 'Pause') key = NAMED_KEYS[event.key] || 'Pause';
     if (!key) return null;
     return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', key].filter(Boolean).join('+');
   }
 
   function shortcutsTab(body) {
-    body.append(el('h3', '', 'Keys that stop Chaser'), el('p', 'hint', 'Click the keys to change them, then press the new combination.'));
+    body.append(el('p', 'big', 'Keys that work in every app'), el('p', 'hint', 'Press the keys shown to change them, then press the new combination.'));
     const list = el('div', 'keys');
-    for (const row of setup.shortcuts) {
+    const order = ['summon', 'talk', 'stop', 'stop_fallback', 'take_over'];
+    for (const item of [...setup.shortcuts].sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))) {
       const line = el('div', 'key-row');
-      const caps = el('button', `caps${capturing === row.name ? ' listening' : ''}`);
-      caps.type = 'button';
-      caps.setAttribute('aria-label', `Change ${row.title}`);
-      if (capturing === row.name) caps.append(el('span', '', 'Press the new keys… (Esc to cancel)'));
-      else for (const cap of row.keys.length ? row.keys : [row.chord]) caps.append(el('kbd', '', cap));
-      caps.addEventListener('click', () => { capturing = capturing === row.name ? null : row.name; renderSettings(); });
-      const [state, words] = SHORTCUT_STATE[row.state] || SHORTCUT_STATE.unknown;
-      line.append(el('span', 'key-title', row.title), caps, dot(state, row.problem || words));
+      const caps = button(`caps${capturing === item.name ? ' listening' : ''}`, undefined, () => { capturing = capturing === item.name ? null : item.name; renderSettings(); });
+      caps.setAttribute('aria-label', `Change ${item.title}`);
+      if (capturing === item.name) caps.append(el('span', '', 'Press the new keys… (Esc to cancel)'));
+      else for (const cap of item.keys.length ? item.keys : [item.chord]) caps.append(el('kbd', '', cap));
+      const [state, words] = SHORTCUT_STATE[item.state] || SHORTCUT_STATE.unknown;
+      line.append(el('span', 'key-title', item.title), caps, dot(state, item.problem || words));
       list.append(line);
     }
-    const takeOver = el('p', 'hint small', 'Take over also happens the moment you move the mouse or type. Only you can resume, from the HUD.');
-    const reset = el('button', 'link', 'Back to the standard keys');
-    reset.type = 'button';
-    reset.addEventListener('click', async () => {
-      try { setup = await api('/v1/agent/setup/shortcuts', { reset: true }); renderSettings(); } catch (error) { report(error); }
-    });
-    body.append(list, el('p', 'result', ''), takeOver, el('p', 'hint small', setup.shortcuts_note), reset);
+    body.append(list, el('p', 'result', ''), el('p', 'hint small', 'If you use a page Chaser is working on, it pauses there until you say it may carry on.'), el('p', 'hint small', setup.shortcuts_note),
+      button('link', 'Back to the standard keys', async () => {
+        try { setup = await api('/v1/agent/setup/shortcuts', { reset: true }); overlay.keysChanged(); voice.keys(talkKeys()); renderSettings(); } catch (error) { report(error); }
+      }));
   }
 
   async function saveShortcut(name, chord) {
     capturing = null;
     try {
       setup = await api('/v1/agent/setup/shortcuts', { name, chord });
+      overlay.keysChanged();
+      voice.keys(talkKeys());
       renderSettings();
     } catch (error) {
       renderSettings();
@@ -824,22 +935,25 @@
   }
 
   function checksTab(body) {
-    body.append(el('h3', '', 'Is Chaser ready?'), el('p', 'hint', 'What Chaser needs on this computer. The key check asks ChaseOS Cloud for your balance, which costs nothing.'));
+    body.append(el('p', 'big', 'Is Chaser ready?'), el('p', 'hint', 'What Chaser needs on this computer. The key check asks ChaseOS Cloud for your balance, which costs nothing.'));
     const list = el('div', 'checks');
     list.append(el('p', 'hint', 'Checking…'));
-    const again = el('button', 'link', 'Check again');
-    again.type = 'button';
-    again.addEventListener('click', () => renderSettings());
-    body.append(list, again);
+    body.append(list, button('link', 'Check again', () => renderSettings()));
     api('/v1/agent/setup/checks?online=1').then((found) => {
       if (settingsTab !== 'checks') return;
-      list.replaceChildren(...found.rows.map((row) => {
-        const line = el('div', `check ${row.state}`);
-        line.append(el('i', '', MARK[row.state]), el('b', '', row.title), el('span', '', row.detail));
-        if (row.fix && (row.state === 'warn' || row.state === 'fail')) line.append(el('small', '', row.fix));
+      list.replaceChildren(...found.rows.map((item) => {
+        const line = el('div', `check ${item.state}`);
+        line.append(el('i', '', MARK[item.state]), el('b', '', item.title), el('span', '', item.detail));
+        if (item.fix && (item.state === 'warn' || item.state === 'fail')) line.append(el('small', '', item.fix));
         return line;
       }));
     }).catch((error) => { list.replaceChildren(el('p', 'result fail', error.message)); });
+  }
+
+  // Version, licence, notices and the legal pages. The words are in the page itself, and need no token.
+  function aboutTab(body) {
+    body.append($('about').content.cloneNode(true));
+    body.querySelector('.about-version').textContent = version;
   }
 
   // --- Drawers and the file viewer. ---
@@ -851,27 +965,22 @@
     build(box).then(() => { box.hidden = false; }).catch(report);
   }
 
+  function pick(title, small, act, on) {
+    const node = button(`pick${on ? ' on' : ''}`, '', act);
+    node.append(el('b', '', title), el('small', '', small));
+    return node;
+  }
+
   async function recentDrawer(box) {
     const { sessions } = await api('/v1/agent/sessions');
-    box.replaceChildren(...(sessions.length ? sessions.slice(0, 12).map((row) => {
-      const button = el('button', `pick${row.id === current ? ' on' : ''}`);
-      button.type = 'button';
-      button.append(el('b', '', row.title), el('small', '', STATUS_TEXT[row.status] || row.status));
-      button.addEventListener('click', () => select(row.id));
-      return button;
-    }) : [el('p', 'pick', 'Nothing yet.')]));
+    box.replaceChildren(...(sessions.length ? sessions.slice(0, 12).map((item) => pick(item.title, STATUS_TEXT[item.status] || item.status, () => select(item.id), item.id === current)) : [el('p', 'pick', 'Nothing yet.')]));
   }
 
   async function filesDrawer(box) {
     const artifacts = await refreshFiles();
-    const rank = (row) => (/brief\.html$/.test(row.name) ? 0 : /\.html$/.test(row.name) ? 1 : /email\.txt$/.test(row.name) ? 2 : 3);
-    box.replaceChildren(...[...artifacts].sort((a, b) => rank(a) - rank(b)).slice(0, 40).map((row) => {
-      const button = el('button', 'pick');
-      button.type = 'button';
-      button.append(el('b', '', row.name), el('small', '', `${Math.max(1, Math.round(row.bytes / 1024))} KB`));
-      button.addEventListener('click', () => { box.hidden = true; openFile(row.name); });
-      return button;
-    }));
+    const rank = (item) => (/brief\.html$/.test(item.name) ? 0 : /\.html$/.test(item.name) ? 1 : /email\.txt$/.test(item.name) ? 2 : 3);
+    box.replaceChildren(...[...artifacts].sort((a, b) => rank(a) - rank(b)).slice(0, 40)
+      .map((item) => pick(item.name, `${Math.max(1, Math.round(item.bytes / 1024))} KB`, () => { box.hidden = true; openFile(item.name); })));
   }
 
   async function openFile(name) {
@@ -900,35 +1009,33 @@
       await refreshSession();
       if ($('notice').textContent.startsWith('Lost')) $('notice').textContent = '';
     } catch (error) {
-      hud.dataset.tone = 'blocked';
-      $('state-text').textContent = 'Lost contact';
-      setNow('The local service isn\'t answering.');
-      $('notice').textContent = `Lost contact with the local service: ${error.message}`;
+      setTop({ tone: 'blocked', state: 'Lost contact', meta: '' });
+      setNow('Chaser isn\'t answering. It may be restarting.');
+      $('notice').textContent = `Lost contact with Chaser: ${error.message}`;
     } finally { polling = false; }
   }
 
-  const flip = () => setOpen(!open);
+  const flip = () => { if (!voice.touch()) setOpen(!open); };
   $('toggle').addEventListener('click', flip);
   $('toggle-text').addEventListener('click', flip);
   $('chevron').addEventListener('click', flip);
   $('send').addEventListener('click', send);
-  $('stop').addEventListener('click', () => current && api(`/v1/agent/sessions/${current}/cancel`, {}).then(refreshSession).catch(report));
+  $('stop').addEventListener('click', () => { voice.quiet(); if (current) api(`/v1/agent/sessions/${current}/cancel`, {}).then(refreshSession).catch(report); });
   $('new-work').addEventListener('click', () => { select(null); $('input').focus(); });
   $('recent-button').addEventListener('click', () => toggleDrawer(recentDrawer));
   $('files-button').addEventListener('click', () => toggleDrawer(filesDrawer));
-  $('settings-button').addEventListener('click', () => ($('settings').hidden ? openSettings('key', false) : closeSettings()));
+  $('settings-button').addEventListener('click', () => ($('settings').hidden ? openSettings('you', false) : closeSettings()));
+  $('new-task').addEventListener('click', () => { select(null); $('input').focus(); });
+  $('private').addEventListener('click', () => { setPrivate(!isPrivate()); $('input').focus(); });
   $('settings-close').addEventListener('click', closeSettings);
-  $('welcome-start').addEventListener('click', () => openSettings('key', true));
+  $('welcome-start').addEventListener('click', () => openSettings('you', true));
   $('route').addEventListener('click', () => openSettings('key', false));
   $('viewer-close').addEventListener('click', () => $('viewer').close());
   $('viewer').addEventListener('close', () => fit(open ? EXPANDED : COLLAPSED));
   $('input').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); }
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
   });
-  $('input').addEventListener('input', (event) => {
-    event.target.style.height = 'auto';
-    event.target.style.height = `${event.target.scrollHeight}px`;
-  });
+  $('input').addEventListener('input', (event) => grow(event.target));
   document.addEventListener('keydown', (event) => {
     if (capturing) {
       if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(event.key)) return;
@@ -939,27 +1046,43 @@
       if (chord) saveShortcut(capturing, chord);
       return;
     }
-    if (event.key === 'Escape' && !$('settings').hidden) { closeSettings(); return; }
-    if (event.key === 'Escape' && open && !$('viewer').open) setOpen(false);
+    if (event.key !== 'Escape' || $('viewer').open) return;
+    if (!$('settings').hidden) closeSettings();
+    else if (panel.shown()) panel.open('');
+    else if (!$('drawer').hidden) $('drawer').hidden = true;
+    else if (open) setOpen(false);
   }, true);
 
   async function start() {
     token = readToken();
     if (!token) {
       setMotion('blocked');
-      hud.dataset.tone = 'blocked';
-      $('state-text').textContent = 'Not connected';
-      setNow('Open this with: chaser-agent open');
+      setTop({ tone: 'blocked', state: 'Not connected' });
+      setNow('Open this with: chaser open');
       return;
     }
-    $('motion').play().catch(() => {});
     setOpen(false);
+    panel.begin({ api, select, fill, home: closeSettings, opening: () => { setOpen(true); closeSettings(); }, page, settings: (tab) => openSettings(tab, false) });
+    voice.begin({
+      api, tell, fill, keys: talkKeys,
+      sound: (path, body) => ask(path, body).then((response) => response.blob()),
+      top: (line) => { over = line; drawTop(); setMotion(lastMotion || 'dormant'); },
+      talking: overlay.talking,
+      asking: () => (shownSession && shownSession.pending ? shownSession.pending.kind || 'approval' : ''),
+    });
+    overlay.begin({
+      api, select, setOpen, openFile, statusText: STATUS_TEXT,
+      current: () => current,
+      refresh: () => refreshSession().catch(report),
+      reloadSettings: () => { if (!$('settings').hidden) loadSetup().then(renderSettings).catch(report); },
+    });
     // A resize asked for while the page is still loading is ignored, so ask again once it has.
-    const refit = () => setTimeout(() => { if (!$('viewer').open) { sized = ''; fit(open ? EXPANDED : COLLAPSED); } }, 200);
+    const refit = () => setTimeout(() => { if (!overlay.hosted && !$('viewer').open) { sized = ''; fit(open ? EXPANDED : COLLAPSED); } }, 200);
     window.addEventListener('load', refit);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refit(); });
     select(null);
     loadSetup().catch(() => {});
+    fetch('/console/about.json').then((response) => response.json()).then((about) => { version = about.version || ''; }).catch(() => {});
     // Pick up where things stand: something running or waiting comes back into view.
     try {
       const status = await refreshStatus();
@@ -971,18 +1094,4 @@
   }
 
   start();
-})();
-
-// About: version, licence, notices and the chaseintech.com legal pages (public, no token needed).
-(() => {
-  const button = document.getElementById('about-button');
-  const box = document.getElementById('about');
-  if (!button || !box) return;
-  button.addEventListener('click', () => {
-    box.hidden = !box.hidden;
-    button.setAttribute('aria-expanded', String(!box.hidden));
-  });
-  fetch('/console/about.json').then((r) => (r.ok ? r.json() : null)).then((about) => {
-    if (about && about.version) document.getElementById('about-version').textContent = `version ${about.version}`;
-  }).catch(() => {});
 })();

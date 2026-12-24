@@ -31,6 +31,8 @@ HEALTHY_AFTER = 120  # seconds up before a crash counts as new, not part of a lo
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "Chaser Agent"
 FLAGS = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) if os.name == "nt" else 0
+# The supervisor has no console, so without this Windows opens a visible one for the service, and closing it kills the service.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BREAKAWAY = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000) if os.name == "nt" else 0
 
 
@@ -75,7 +77,7 @@ def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, slee
             started = time.monotonic()
             with open(log, "ab") as out, open(str(log) + ".err", "ab") as err:
                 child = subprocess.Popen(command or service_command(settings), cwd=str(folder), env=_env(),
-                                         stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+                                         stdin=subprocess.DEVNULL, stdout=out, stderr=err, creationflags=NO_WINDOW)
             (folder / SERVICE_PID).write_text(str(child.pid), encoding="ascii")
             while child.poll() is None:
                 if stop.exists():

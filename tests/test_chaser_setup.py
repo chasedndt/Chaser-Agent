@@ -111,7 +111,7 @@ def test_two_shortcuts_cannot_share_keys() -> None:
     with pytest.raises(ValueError, match="already uses"):
         shortcuts.check_choice("take_over", "Ctrl+Alt+Pause", chosen)
     rows = shortcuts.overview(chosen)
-    assert [row["name"] for row in rows] == ["stop", "stop_fallback", "take_over"] and rows[0]["keys"] == ["Ctrl", "Alt", "Pause"]
+    assert [row["name"] for row in rows] == ["stop", "stop_fallback", "take_over", "summon", "talk"] and rows[0]["keys"] == ["Ctrl", "Alt", "Pause"]
 
 
 # --- Pre-flight checks --------------------------------------------------------

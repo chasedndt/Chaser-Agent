@@ -34,6 +34,11 @@
 | `chaser mcp` | Tools from MCP servers: `add`, `tools`, `list`, `remove`. Allowlisted per server; tools that act ask before every call, in every mode. See [MCP client](../05_Runtime_Adapters/MCP-Client.md). |
 | `chaser stop` | The kill switch: cancels every session that is working or waiting. The service keeps running; nothing is deleted. `/stopall` does the same from a channel. |
 | `chaser voice` | `status`, or `set FOLDER` to point at a pinned offline speech model; then `/voice` in chat. |
+| `chaser overlay` | Chaser on the desktop: `icon`, `bar`, `panel`, `full`, `status`, `close`, or `package FOLDER` for a private copy. See [Chaser on the desktop](Chaser-Agent-Desktop-Overlay.md). |
+| `chaser attention` | What needs you, from Chaser and your other agents: `list`, `setup claude-code` or `setup codex`, `report`. |
+| `chaser memory` | What Chaser remembers: `add`, `edit`, `show`, `keep`, `decline`, `delete`, `pause`, `resume`, `clear`. |
+| `chaser sites` | Which websites it may use: `allow`, `ask` or `block`. |
+| `chaser record` | Everything it has done: `--find`, `--site`, `--group`, and `--check` to re-read every receipt. |
 | `chaser status` | Running or not, every route's state, sessions, what's waiting, start at sign-in. Same as `chaser gateway status`. |
 | `chaser logs [-f]` | The service log. Same as `chaser gateway logs`. |
 | `chaser help [command]` | Every command, grouped; or one command's options. `?` on the home screen shows the same list. |
@@ -265,13 +270,14 @@ The setup and terminal are table stakes; both harnesses have them and an agent c
 
 ## The HUD
 
-- **Settings** in the foot of the panel opens four tabs: **Cloud key**, **Your name**, **Shortcuts** and **Checks**. Settings covers the panel only, so the pill and Stop stay visible.
-- **First run:** until onboarding is finished, the empty panel shows a "Welcome to Chaser" card. **Set up Chaser** walks the same four tabs as steps (Step 1 of 4, Back, Next, Finish).
-- **Cloud key:** a password field. The key is checked with ChaseOS Cloud's balance endpoint, saved encrypted for this Windows account, used from the next step on with no restart, and never sent back to the page. A key ChaseOS Cloud refuses isn't saved. Remove asks twice.
-- **Your name:** every approval from the HUD is then signed "Name (HUD)" in the receipt.
+- **Settings** opens from your name at the foot of the menu: **You**, **Memory**, **Look**, **Thinking**, **Voice**, **Shortcuts**, **Checks** and **About**. The bar and Stop stay visible.
+- **First run:** until it's finished, the start page offers **Get started**, which walks through You, Memory, Look, Thinking and Shortcuts. Any of it can be skipped.
+- **Thinking:** the ChaseOS Cloud key, in a password field. The key is checked with ChaseOS Cloud's balance endpoint, saved encrypted for this Windows account, used from the next step on with no restart, and never sent back to the page. A key ChaseOS Cloud refuses isn't saved. Remove asks twice.
+- **You:** what to call you, your full name, what you do, how you like answers and anything else. All optional. The full name signs every approval from the HUD, as "Name (HUD)" in the receipt.
+- **Memory:** the three switches, what is never kept, bringing memories in and taking a copy. See [Chaser on the desktop](Chaser-Agent-Desktop-Overlay.md).
 - **Shortcuts:** each key as key caps with a status (free, taken by another app, or can't be used). Click the caps and press a new combination. Chords Windows, Remote Desktop or AltGr use are refused with the reason.
 - **Checks:** the same rows as `chaser doctor --online`.
-- When no model can answer, the line saying so opens the Cloud key tab.
+- When no model can answer, the line saying so opens Thinking.
 - On screen it's "Chaser" throughout, as the naming rule says. "Chaser Agent" stays the product name.
 
 ## Where things are kept

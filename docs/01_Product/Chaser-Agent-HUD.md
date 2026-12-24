@@ -7,7 +7,7 @@ The way to see and steer the running agent. It's a small window that stays above
 **The pill**, 420 by 76 pixels in the bottom-right corner:
 
 - the character, playing the approved motion for the real state
-- one word for the state, in a colour: blue working, amber needs you, teal finished, red stopped
+- one word for the state, in a colour: green-blue working, amber needs you, the theme's own colour when finished, red stopped
 - how long it has run, how many steps it has taken, and how many were refused or failed
 - one line saying what it's doing right now
 - Stop, whenever there's something to stop
@@ -20,7 +20,7 @@ The way to see and steer the running agent. It's a small window that stays above
 - one input to tell it what to do
 - Earlier work, Files, Settings, and a link out to the parent application if a pack sets one
 
-**Settings** covers the panel with four tabs: the ChaseOS Cloud key, your name on approvals, the stop and take-over shortcuts, and the pre-flight checks. On a first run the empty panel offers "Set up Chaser", which walks the same four tabs as steps. See [setup and onboarding](Chaser-Agent-Setup-and-Onboarding.md). On screen it's "Chaser" throughout.
+**Settings** has eight places: You, Memory, Look, Thinking, Voice, Shortcuts, Checks and About. On a first run the start page offers "Get started", which walks through You, Memory, Look, Thinking and Shortcuts. See [setup and onboarding](Chaser-Agent-Setup-and-Onboarding.md). On screen it's "Chaser" throughout.
 
 Open any row to see why it did that, exactly what it asked for and what came back. That's the whole point of the HUD: you can check what the agent did without reading a log.
 

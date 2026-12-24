@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from chaser_agent import chaser_home, cloud_key
+from chaser_agent.attention import asked_for
 
 PLATFORMS = {
     "telegram": {"label": "Telegram", "env": "TELEGRAM_BOT_TOKEN", "where": "Message @BotFather, send /newbot, copy the token."},
@@ -711,7 +712,7 @@ class Bridge:
                 if pending.get("kind") == "approval":
                     args = json.dumps(pending.get("args") or {}, ensure_ascii=False, indent=1)
                     digest = str(pending.get("digest", ""))
-                    self.adapter.send(where, f"Needs your yes: {pending.get('tool')}\n{args[:1500]}\n\ndigest {digest[:16]}…, signed {self.signer}",
+                    self.adapter.send(where, f"Needs your yes: {asked_for(pending)}\n{pending.get('tool')} {args[:1500]}\n\ndigest {digest[:16]}…, signed {self.signer}",
                                       buttons=[("Yes", f"y:{pending['id']}:{digest[:16]}"), ("No", f"n:{pending['id']}:{digest[:16]}")])
                 else:
                     options = pending.get("options") or []

@@ -195,7 +195,9 @@ class _HudWindow:
         def visit(window: int, _extra: int) -> bool:
             text = self.ctypes.create_unicode_buffer(64)
             if self.user32.IsWindowVisible(window) and self.user32.GetWindowTextW(window, text, 64) and is_hud_title(text.value):
-                found.append(window)
+                self.user32.GetClassNameW(self.wintypes.HWND(window), text, 64)
+                if not text.value.startswith("WindowsForms"):  # the overlay looks after its own place
+                    found.append(window)
             return True
 
         self.user32.EnumWindows(self.callback(visit), 0)
@@ -241,6 +243,11 @@ def run_open(args: argparse.Namespace) -> int:
     url = f"http://127.0.0.1:{args.port}/#token={token}"
     pinned = False
     if os.name == "nt":
+        from chaser_agent.overlay import launcher
+
+        if (launcher.send({"do": "status"}) or {}).get("port") == args.port and launcher.send({"do": "show", "activate": True}):
+            print("Chaser is on your screen.")
+            return 0
         hud = _HudWindow()
         if hud.bring_back():
             print(f"The Chaser HUD is already open on port {args.port}, and is back in its corner.")
