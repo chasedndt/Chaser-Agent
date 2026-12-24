@@ -230,7 +230,7 @@ def add_parsers(sub: Any) -> None:
     sites.add_argument("site", nargs="?")
     record = parser("record", "Everything Chaser has done: where it went, what it did, who said yes, what was refused.", run_record)
     record.add_argument("--find", help="Words to look for.")
-    record.add_argument("--group", choices=["site", "action", "read", "decision", "refused", "memory", "task"])
+    record.add_argument("--group", choices=["site", "file", "action", "read", "decision", "refused", "memory", "task"])
     record.add_argument("--site")
     record.add_argument("--session")
     record.add_argument("--limit", type=int, default=40)

@@ -254,7 +254,7 @@
     }
     parts.push(...window.chaserPanel.usedMemories());
     if (route) parts.push(el('h3', 'rail-title', 'Thinking on'), el('p', 'rail-text', route));
-    if (sites.length) parts.push(el('h3', 'rail-title', 'Websites'), ...sites.map((site) => button('used', site, '', () => window.chaserPanel.open('activity', { query: site, group: '' }))));
+    if (sites.length) parts.push(el('h3', 'rail-title', 'Websites'), ...sites.map((site) => button('used', site, '', () => window.chaserPanel.open('activity', { query: site, group: '', session: '' }))));
     if (decisions.length) {
       parts.push(el('h3', 'rail-title', 'Decisions'));
       for (const made of decisions) {

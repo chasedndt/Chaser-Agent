@@ -134,3 +134,9 @@ def test_every_picture_the_page_asks_for_is_there() -> None:
         asked |= set(re.findall(r"icon\('([a-z]+)'\)", script))
     asked |= set(re.findall(r"\['[a-z]+', '[A-Z][a-z]+', '([a-z]+)'\]", (CONSOLE / "app.js").read_text(encoding="utf-8")))
     assert asked <= drawn, asked - drawn
+
+
+def test_a_record_row_cannot_pick_up_a_buttons_colour() -> None:
+    """A row's status is data. As a class, "yes" turned the row for a person's yes into an amber bar."""
+    panel = (CONSOLE / "panel.js").read_text(encoding="utf-8")
+    assert "button('log', ''" in panel and "log ${row" not in panel

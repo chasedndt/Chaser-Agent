@@ -11,13 +11,16 @@ from collections import Counter
 from typing import Any
 
 from chaser_agent.agent.events import verify_chain
+from chaser_agent.browser.rules import site_of
 
-GROUPS = {"site": "Websites", "action": "Actions", "read": "Reading", "decision": "Your decisions", "refused": "Refused", "memory": "Memory", "task": "Tasks"}
+GROUPS = {"site": "Websites", "file": "Files made", "action": "Actions", "read": "Reading", "decision": "Your decisions", "refused": "Refused", "memory": "Memory", "task": "Tasks"}
 WORDS = {
     "web_fetch": "Read a public page", "workspace_write": "Saved a working file", "workspace_read": "Opened a working file", "workspace_list": "Listed working files",
     "recall_output": "Read an earlier result again", "update_plan": "Updated its plan", "memory_search": "Looked through your memories", "memory_propose": "Suggested a memory",
 }
 QUIET = frozenset({"update_plan"})  # the plan is shown on the task itself
+MAKES_FILES = frozenset({"workspace_write"})
+VISITS = frozenset({"browser_open", "web_fetch"})
 MODEL_NAMES = {"codex-plan": "Your ChatGPT plan", "claude-cli": "Your Claude plan", "own-api-key": "Your API key", "chaseos-cloud": "ChaseOS Cloud", "bridge": "Another program",
                "owner-selected": "Your model picker", "hermes-text": "Hermes", "scripted": "Test replies"}
 
@@ -32,6 +35,18 @@ def tool_words(runtime: Any, tool_id: str) -> str:
         _, server, name = (tool_id.split("__", 2) + ["", ""])[:3]
         return f"Used {name.replace('_', ' ')} from {server.replace('_', ' ')}"
     return "Used " + tool_id.replace("_", " ")
+
+
+def _site(data: dict[str, Any]) -> str:
+    """The website a call was about, whether it opened in the browser or was read without one."""
+    if data.get("site"):
+        return str(data["site"])
+    if data.get("tool") != "web_fetch":
+        return ""
+    try:
+        return site_of(str((data.get("args") or {}).get("url") or ""))
+    except ValueError:
+        return ""
 
 
 def _detail(args: dict[str, Any]) -> str:
@@ -71,10 +86,12 @@ def session_rows(runtime: Any, session: dict[str, Any], events: list[dict[str, A
             add(event, "task", "Moved to another model", detail=_model(data))
         elif kind == "tool_started" and data.get("tool") not in QUIET:
             tool_id = str(data.get("tool"))
-            group = "site" if data.get("site") or tool_id == "web_fetch" else "memory" if tool_id.startswith("memory_") else "read" if data.get("side_effect") == "read_only" else "action"
+            site = _site(data)
+            group = "site" if site or tool_id == "web_fetch" else "file" if tool_id in MAKES_FILES else "memory" if tool_id.startswith("memory_") else "read" if data.get("side_effect") == "read_only" else "action"
             words = data.get("words") or tool_words(runtime, tool_id)
-            calls[str(data.get("call_id"))] = add(event, group, words, detail="" if data.get("words") else _detail(data.get("args") or {}), status="running", site=str(data.get("site") or ""),
-                                                  by=str(data.get("covered_by") or ""), tool=tool_id, call_id=data.get("call_id"), args=data.get("args") or {})
+            calls[str(data.get("call_id"))] = add(event, group, words, detail="" if data.get("words") else _detail(data.get("args") or {}), status="running", site=site,
+                                                  by=str(data.get("covered_by") or ""), tool=tool_id, call_id=data.get("call_id"), args=data.get("args") or {},
+                                                  **({"file": str((data.get("args") or {}).get("name") or "")} if group == "file" else {}))
         elif kind == "tool_finished":
             row = calls.get(str(data.get("call_id")))
             if row is not None:
@@ -149,9 +166,9 @@ def summary(runtime: Any) -> dict[str, Any]:
                 models[_model(data)] += 1
             elif kind == "tool_started":
                 tools[tool_words(runtime, str(data.get("tool")))] += 1
-                if data.get("site"):
-                    row = sites.setdefault(str(data["site"]), {"visits": 0, "last": ""})
-                    row["visits"] += data.get("tool") == "browser_open"
+                if site := _site(data):
+                    row = sites.setdefault(site, {"visits": 0, "last": ""})
+                    row["visits"] += data.get("tool") in VISITS
                     row["last"] = max(row["last"], event["at"])
             elif kind == "approval_decided":
                 automatic = str(data.get("decided_by") or "").startswith("automatic")

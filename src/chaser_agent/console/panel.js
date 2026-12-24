@@ -6,7 +6,7 @@
   let hud = null;
   let shown = '';  // which view is open; '' is the conversation
   let session = null;
-  const state = { group: '', query: '', openMemory: '', topic: '' };
+  const state = { group: '', query: '', session: '', sessionTitle: '', openMemory: '', topic: '' };
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -432,7 +432,9 @@
 
   // --- Activity. ---
 
-  const TABS = [['', 'Everything'], ['site', 'Websites'], ['action', 'Actions'], ['decision', 'Your decisions'], ['refused', 'Refused'], ['memory', 'Memory']];
+  const times = (count) => (count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`);
+
+  const TABS = [['', 'Everything'], ['site', 'Websites'], ['file', 'Files made'], ['action', 'Actions'], ['decision', 'Your decisions'], ['refused', 'Refused'], ['memory', 'Memory']];
 
   async function activity() {
     const body = frame('Activity');
@@ -447,10 +449,13 @@
     const tabs = el('nav', 'tabs');
     const list = el('div');
     const line = el('p', 'said-so');
-    body.append(lead, field, tabs, list, line);
+    const only = el('p', 'only');  // when it was opened from one task
+    only.hidden = !state.session;
+    only.append(el('span', '', 'Only this task: '), el('b', '', state.sessionTitle), button('link', 'Show every task', () => open('activity', { session: '', query: '', group: '' })));
+    body.append(lead, only, field, tabs, list, line);
 
     const show = async (before) => {
-      const query = new URLSearchParams({ limit: '60', group: state.group, q: state.query, before: before || '' });
+      const query = new URLSearchParams({ limit: '60', group: state.group, q: state.query, session: state.session, before: before || '' });
       const found = await hud.api(`/v1/agent/record?${query}`);
       if (shown !== 'activity') return;
       if (!before) { list.replaceChildren(); list.dataset.day = ''; }
@@ -476,7 +481,7 @@
     if (shown !== 'activity') return;
     if (total.tasks) {
       const parts = [`${plural(total.tasks, 'task')} since ${when(total.since).toLocaleDateString([], { day: 'numeric', month: 'long' })}.`];
-      const said2 = [total.yes && `yes ${plural(total.yes, 'time')}`, total.no && `no ${plural(total.no, 'time')}`].filter(Boolean).join(' and ');
+      const said2 = [total.yes && `yes ${times(total.yes)}`, total.no && `no ${times(total.no)}`].filter(Boolean).join(' and ');
       if (said2) parts.push(`You said ${said2}.`);
       if (total.refused) parts.push(`The rules refused ${plural(total.refused, 'request')}.`);
       lead.textContent = parts.join(' ');
@@ -499,13 +504,18 @@
     }
   }
 
+  // An answer's first lines, without the marks that only shape it in the chat.
+  const plain = (text) => text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|`|\s?\[[^\]]*$/g, '');
+
   function log(row) {
-    const node = button(`log ${row.group} ${row.status}`, '', () => {
+    // As data, not class names: a "yes" row once picked up the yes button's amber.
+    const node = button('log', '', () => {
       const next = node.nextElementSibling;
       if (next && next.classList.contains('more')) { next.remove(); return; }
       const more = el('div', 'more');
       const go = button('link', row.title, () => { open(''); hud.select(row.session); });
       more.append(facts([['Task', go], ['Website', row.site], ['Allowed by', row.by], ['Result', { ok: 'It worked', error: 'It didn\'t work', denied: 'Refused', running: 'Never finished' }[row.status]], ['Took', row.seconds ? `${row.seconds.toFixed(1)} seconds` : ''], ['Warning', row.warning]]));
+      if (row.file && row.status === 'ok') more.append(button('link', 'Open the file', () => hud.openFile(row.file, row.session)));
       if (row.args && Object.keys(row.args).length) more.append(el('pre', '', JSON.stringify(row.args, null, 1)));
       for (const used of row.memories || []) more.append(button('link', used.why, () => open('memory', { openMemory: used.id })));
       if (row.call_id) {
@@ -515,9 +525,10 @@
       }
       node.after(more);
     });
+    Object.assign(node.dataset, { group: row.group, status: row.status });
     const words = el('span', 'words');
     words.append(el('b', '', row.words));
-    if (row.detail) words.append(el('span', '', ` ${row.detail}`));
+    if (row.detail) words.append(el('span', '', ` ${row.group === 'task' ? plain(row.detail) : row.detail}`));
     node.append(el('time', '', clock(row.at)), words, el('small', '', row.group === 'decision' ? row.by : row.status === 'error' ? 'Didn\'t work' : ''));
     return node;
   }
@@ -771,7 +782,7 @@
     session(value) { session = value; return learnNames().catch(() => false); },
     begin(controls) {
       hud = controls;
-      for (const link of $('menu').querySelectorAll('[data-view]')) link.addEventListener('click', () => { hud.home(); open(link.dataset.view, { topic: '' }); });
+      for (const link of $('menu').querySelectorAll('[data-view]')) link.addEventListener('click', () => { hud.home(); open(link.dataset.view, { topic: '', session: '' }); });
       hud.api('/v1/agent/memory').then(count).catch(() => {});
     },
     recount: () => hud.api('/v1/agent/memory').then(count).catch(() => {}),

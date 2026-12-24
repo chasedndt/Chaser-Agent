@@ -150,6 +150,41 @@ def test_the_record_ties_the_ask_the_yes_and_what_happened(tmp_path: Path) -> No
     assert (totals["tasks"], totals["yes"], totals["no"]) == (1, 1, 0) and totals["tools"][0]["name"] == "Posted a note"
 
 
+def _task_with_a_file_and_a_page(folder: Path) -> tuple[AgentRuntime, dict]:
+    runtime = _runtime(folder, [reply("x", tool("workspace_write", name="notes/plan.txt", content="One")), reply("x", tool("web_fetch", url="https://www.example.org/a")), reply("ok", final())])
+    runtime.toolbox.register(AgentTool("web_fetch", "Read a page.", {"properties": {"url": {"type": "string"}}, "required": ["url"]}, "read_only", lambda _a, _c: {"text": "Hello"}))
+    runtime.add_workflow(WorkflowSpec("files", "Files", "Do it.", frozenset({"workspace_write", "web_fetch"})))
+    session = runtime.create_session("Write a plan", workflow_id="files")
+    runtime.wait(session["id"], 60)
+    return runtime, runtime.snapshot(session["id"])
+
+
+def test_files_and_pages_are_on_the_record_by_name(tmp_path: Path) -> None:
+    runtime, session = _task_with_a_file_and_a_page(tmp_path)
+    assert session["status"] == "finished"
+    files = record.entries(runtime, group="file", session_id=session["id"])["rows"]
+    assert [(row["file"], row["status"]) for row in files] == [("notes/plan.txt", "ok")]
+    assert runtime.artifact_path(session["id"], "notes/plan.txt").read_text(encoding="utf-8") == "One"
+    pages = record.entries(runtime, group="site")["rows"]
+    assert [(row["site"], row["detail"]) for row in pages] == [("example.org", "https://www.example.org/a")]
+    assert [(row["site"], row["visits"]) for row in record.summary(runtime)["sites"]] == [("example.org", 1)]
+
+
+def test_a_blocked_site_is_blocked_for_every_tool_even_with_the_browser_off(tmp_path: Path) -> None:
+    from chaser_agent.browser.rules import SiteRules
+    from chaser_agent.browser.tools import add_browser
+    from chaser_agent.tools.registry import ToolDenied
+
+    runtime, _ = _task_with_a_file_and_a_page(tmp_path)
+    SiteRules(Path(runtime.data_dir) / "agent" / "sites.json").set("example.org", "block")
+    assert add_browser(runtime, {"browser": {"mode": "off"}}) is None
+    grants = frozenset({"web_fetch"})
+    for url in ("https://example.org/", "https://www.example.org/a", "https://docs.example.org/b"):
+        with pytest.raises(ToolDenied, match="blocked in Permissions"):
+            runtime.toolbox.authorize("web_fetch", {"url": url}, grants, {})
+    assert runtime.toolbox.authorize("web_fetch", {"url": "https://example.com/"}, grants, {}).tool_id == "web_fetch"
+
+
 def test_paging_the_record_loses_nothing(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path, [reply("ok", final())] * 6)
     for number in range(6):

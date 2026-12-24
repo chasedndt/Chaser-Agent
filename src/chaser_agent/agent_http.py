@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from chaser_agent import attention, panel_http, setup_http
 from chaser_agent import __version__
@@ -140,7 +140,7 @@ def handle_get(handler: Any) -> None:
         elif section == "artifacts" and rest is None:
             handler._reply(200, {"artifacts": runtime.artifacts(session_id)})
         elif section == "artifacts":
-            target = runtime.artifact_path(session_id, rest)
+            target = runtime.artifact_path(session_id, unquote(rest))  # resolved and checked after decoding
             kind = ARTIFACT_TYPES.get(target.suffix.lower(), "application/octet-stream")
             handler._send_body(200, target.read_bytes(), kind)
         elif section == "outputs" and rest:

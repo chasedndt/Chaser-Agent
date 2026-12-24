@@ -75,6 +75,21 @@ body[data-left="hidden"] #left-toggle .fill, body[data-right="hidden"] #right-to
 .row .mark.yes-mark, .row .mark.draft { background: var(--ask-fill); }
 .row .mark.memory { background: var(--memory); }
 .row .mark.refused, .row .mark.failed { background: var(--stop); }
+/* A step's own icon says what kind of thing it was; its colour still says how it went. */
+.row.step { grid-template-columns: 18px minmax(0, 1fr) auto; }
+.row .mark.drawn { width: 18px; height: 18px; border-radius: 0; background: none; color: var(--mute); transform: translateY(4px); }
+.row .mark.drawn .icon { display: block; width: 18px; height: 18px; }
+.row .mark.drawn.run { color: var(--live); }
+.row .mark.drawn.memory { color: var(--memory); }
+.row .mark.drawn.draft { color: var(--ask); }
+.row .mark.drawn.refused, .row .mark.drawn.failed { color: var(--stop); }
+.inspect > .link { color: var(--live); font-size: .875rem; font-weight: 560; }
+.row[data-kind="web"] .what em, .row[data-kind="file"] .what em { color: var(--text); font-weight: 560; }
+.outcome { margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); font-size: .875rem; }
+.outcome p { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: center; padding: 4px 0; }
+.outcome .icon { width: 18px; height: 18px; color: var(--live); }
+.outcome .kind { color: var(--mute); }
+.outcome .link { color: var(--text); font-weight: 560; }
 .row .what { min-width: 0; overflow-wrap: anywhere; }
 .row .what em { font-style: normal; color: var(--soft); }
 .row small { color: var(--mute); font-variant-numeric: tabular-nums; }

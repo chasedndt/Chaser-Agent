@@ -109,6 +109,35 @@ def test_a_stop_request_ends_the_supervisor_without_a_restart(tmp_path: Path) ->
     assert restarts == 0 and "stopped on request" in (tmp_path / "service.log").read_text(encoding="utf-8")
 
 
+def test_a_refused_file_check_does_not_end_the_supervisor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seen for real on a very busy computer: one WinError 1450 ended the supervisor, so nothing brought Chaser back."""
+    real, looks = Path.exists, []
+
+    def refuses_twice(path: Path, **options) -> bool:
+        if path.name == gateway_service.STOP_FILE:
+            looks.append(path)
+            if len(looks) <= 2:
+                raise OSError(1450, "Insufficient system resources exist to complete the requested service")
+        return real(path, **options)
+
+    monkeypatch.setattr(Path, "exists", refuses_twice)
+    restarts = gateway_service.supervise({"data_dir": str(tmp_path), "port": 1}, max_restarts=1, sleep=lambda _s: None,
+                                         command=[sys.executable, "-c", "import sys; sys.exit(3)"])
+    assert restarts == 1 and len(looks) > 2
+
+
+def test_a_service_that_cannot_be_started_is_tried_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+
+    def refuse(*_args, **_options):
+        raise OSError(1450, "Insufficient system resources exist to complete the requested service")
+
+    monkeypatch.setattr(gateway_service.subprocess, "Popen", refuse)
+    restarts = gateway_service.supervise({"data_dir": str(tmp_path), "port": 1}, max_restarts=2, sleep=waits.append, command=["never"])
+    assert restarts == 2 and waits == [2, 5]
+    assert "trouble starting the service" in (tmp_path / "service.log").read_text(encoding="utf-8")
+
+
 class FakeRegistry:
     HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ = object(), 2, 1
 

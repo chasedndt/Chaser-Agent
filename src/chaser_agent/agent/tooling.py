@@ -167,6 +167,8 @@ class Toolbox:
 
     _tools: dict[str, AgentTool] = field(default_factory=dict)
     blocked: set[str] = field(default_factory=set)  # switched off by the person, whatever a session was granted
+    # Whether the person blocked the site an address is on. A block holds for every tool that takes one, not only the browser.
+    site_blocked: Callable[[str], bool] | None = None
 
     def register(self, tool: AgentTool) -> None:
         if tool.side_effect_class in APPROVAL_ONLY_SIDE_EFFECTS:
@@ -191,6 +193,9 @@ class Toolbox:
         tool = self._tools.get(tool_id)
         if tool is None:
             raise ToolDenied("unregistered_tool", f"{tool_id!r} does not exist")
+        address = args.get("url") if isinstance(args, dict) else None
+        if self.site_blocked is not None and tool.need is None and isinstance(address, str) and self.site_blocked(address):
+            raise ToolDenied("site_blocked", "that website is blocked in Permissions")
         if tool_id not in grants:
             raise ToolDenied("tool_not_granted", f"{tool_id!r} is not granted to this session")
         if tool_id in self.blocked:

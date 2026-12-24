@@ -238,12 +238,15 @@ def add_browser(runtime: Any, settings: dict[str, Any]) -> WebTools | None:
     """Give a runtime the browser tools, unless the person turned them off or there's no browser to use."""
     chosen = settings.get("browser") or {}
     mode = chosen.get("mode") or "own"
+    folder = Path(runtime.data_dir) / "agent"
+    rules = SiteRules(folder / "sites.json")
+    # Before anything else, so a blocked site stays blocked for every tool even with no browser.
+    runtime.toolbox.site_blocked = lambda url: rules.rule(site_of(url))["rule"] == "block"
     if mode not in {"own", "mine"} or find_browser(chosen.get("program") or "") is None:
         return None
-    folder = Path(runtime.data_dir) / "agent"
     browser = Browser(folder / "browser-profile", mode=mode, program=chosen.get("program") or "", headless=chosen.get("headless") is True,
                       on_stop=runtime.cancel)
-    web = WebTools(browser, SiteRules(folder / "sites.json"), frozenset({int(settings.get("port") or 0), 8765, 8775}))
+    web = WebTools(browser, rules, frozenset({int(settings.get("port") or 0), 8765, 8775}))
     for tool in web.tools:
         runtime.toolbox.register(tool)
     runtime.watchers.append(web.watch)

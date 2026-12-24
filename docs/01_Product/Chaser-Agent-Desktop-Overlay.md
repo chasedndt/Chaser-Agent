@@ -122,7 +122,14 @@ mouse, keyboard and tabs stay yours. A line round the page and a **Stop** button
 chaser sites [allow SITE | ask SITE | block SITE]
 ```
 
+A block holds for every tool that takes a web address, with Chaser's browser on or off. One case isn't covered: a page read
+without the browser that is sent on to another site already on that tool's own allowed list.
+
 ## Everything on record
+
+**In the chat**, each step has an icon for what it was: a website, a file it made, something it read, a memory or an action.
+Press one to see why it was done, what was asked for and what came back. The steps fold away once there's an answer, but the
+files made and the websites used stay under it, with a link to that task's own record.
 
 **Activity** lists where Chaser went, what it did, who said yes, what was refused, which memories it used and which model
 did the thinking. Search it, filter it, or open the task behind a line. It's built from the receipts each time, so there's no
@@ -131,7 +138,7 @@ second copy to disagree with them. **Check** re-reads every receipt from disk an
 **Permissions** has the site rules, what always asks and what it never does, on one page.
 
 ```
-chaser record [--find WORDS | --site SITE | --group decision | --check]
+chaser record [--find WORDS | --site SITE | --group file | --check]
 ```
 
 ## Talking to it

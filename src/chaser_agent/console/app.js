@@ -54,6 +54,8 @@
   let nowLine = '';
   let steps = new Map();
   let group = null;  // the rows of the turn on screen, folded away once there's an answer
+  let made = new Set();  // files this turn made, and sites it used
+  let visited = new Set();
   let effects = {};
   let examples = [];
   let sized = '';
@@ -253,7 +255,9 @@
     }
     node.setAttribute('aria-expanded', 'true');
     const box = el('div', 'inspect');
+    if (node.dataset.kind === 'file' && data.args && node.querySelector('.mark.save')) box.append(button('link', 'Open the file', () => openFile(data.args.name)));
     if (thought) box.append(el('h4', '', 'Why'), el('p', '', thought));
+    if (data.site && data.args && data.args.url) box.append(el('h4', '', 'Address'), el('p', '', data.args.url));
     if (data.covered_by) box.append(el('h4', '', 'Allowed by'), el('p', '', data.covered_by));
     if (data.args && Object.keys(data.args).length) box.append(el('h4', '', 'What it asked for'), el('pre', '', JSON.stringify(data.args, null, 1)));
     const result = el('pre', '', 'Loading…');
@@ -267,20 +271,56 @@
   function addStep(data) {
     const label = data.words || TOOL_TEXT[data.tool] || data.tool;
     const detail = data.words ? '' : summarise(data.args);
-    const node = row('run', label, '', 'step');
+    const node = row('drawn run', label, '', 'step');
+    const kind = kindOf(data.tool, data.site);
+    node.querySelector('.mark').append(look.icon(kind));
+    node.dataset.kind = kind;
     node.setAttribute('aria-expanded', 'false');
     if (detail) node.querySelector('.what').append(document.createTextNode(' '), el('em', '', detail));
     const thought = lastThought;
     node.addEventListener('click', () => inspect(node, data, thought));
     addRow(node);
-    steps.set(data.call_id, { node, tool: data.tool });
+    steps.set(data.call_id, { node, tool: data.tool, site: data.site, file: kind === 'file' ? data.args && data.args.name : '' });
     return detail ? `${label}: ${detail}` : label;
+  }
+
+  // What kind of thing a step was, for its icon: a website, a file it made, something it read, a memory, or an action.
+  function kindOf(tool, site) {
+    if (site) return 'web';
+    if (tool === 'workspace_write') return 'file';
+    if (/^memory_/.test(tool)) return 'memory';
+    if (/^workspace_|^read_|^recall_/.test(tool)) return 'files';
+    return (effects[tool] || 'read_only') === 'read_only' ? 'search' : 'act';
+  }
+
+  // A page read without the browser names its site only in the address.
+  function siteOf(data) {
+    if (data.site || data.tool !== 'web_fetch') return data.site || '';
+    try { return new URL(data.args.url).host.replace(/^www\./, ''); } catch (_) { return ''; }
+  }
+
+  // Under the answer, and never folded away: what this turn made, where it went, and its receipt.
+  function outcome() {
+    if (!turnSteps) return;
+    const box = el('div', 'outcome');
+    const line = (name, words, links) => {
+      const node = el('p');
+      node.append(look.icon(name), el('span', 'kind', words), ...links);
+      box.append(node);
+    };
+    const task = { session: current, sessionTitle: shownSession ? shownSession.title : 'This task', query: '', group: '' };
+    if (made.size) line('file', made.size === 1 ? 'Made a file' : `Made ${made.size} files`, [...made].map((name) => button('link', name, () => openFile(name))));
+    if (visited.size) line('web', visited.size === 1 ? 'Used a website' : `Used ${visited.size} websites`, [...visited].map((site) => button('link', site, () => panel.open('activity', { ...task, group: 'site', query: site }))));
+    line('activity', 'Everything it did', [button('link', 'See the record', () => panel.open('activity', task))]);
+    append(box);
   }
 
   function finishStep(data) {
     const step = steps.get(data.call_id);
     if (!step) return;
-    step.node.querySelector('.mark').className = `mark ${markFor(step.tool, data.status)}`;
+    step.node.querySelector('.mark').className = `mark drawn ${markFor(step.tool, data.status)}`;
+    if (step.file && data.status === 'ok') { made.delete(step.file); made.add(step.file); }
+    if (step.site && data.status !== 'denied') visited.add(step.site);
     if (data.status && data.status !== 'ok' && data.status !== 'denied') step.node.querySelector('.what').append(document.createTextNode(' '), el('b', '', 'Didn\'t work'));
     step.node.querySelector('small').textContent = data.seconds >= 1 ? `${Math.round(data.seconds)}s` : '';
     if (data.injection_signals && data.injection_signals.length) {
@@ -343,6 +383,7 @@
 
   function renderEvent(event) {
     const data = event.data;
+    if (event.type === 'tool_started') data.site = siteOf(data);
     overlay.event(event);
     switch (event.type) {
       case 'session_created':
@@ -352,6 +393,8 @@
       case 'message':
         turnStartedAt = event.at;
         turnSteps = 0;
+        made = new Set();
+        visited = new Set();
         endedAt = null;
         if (firstMessage !== null) { $('activity').prepend(el('div', 'said', firstMessage)); firstMessage = null; }
         group = null;
@@ -403,6 +446,7 @@
         if (data.answer) append(rich(data.answer, 'answer'));
         else if (data.error) append(el('div', 'answer failed', data.error));
         if (data.answer && shownSession && shownSession.workflow === 'tidy-memory') append(button('control', 'See what it would change', () => panel.open('memory', { topic: '' })));
+        outcome();
         voice.finished(current, data.answer || data.error, event.at);
         break;
       default:
@@ -585,6 +629,8 @@
     nowLine = '';
     firstMessage = null;
     stepsSincePlan = turnSteps = 0;
+    made = new Set();
+    visited = new Set();
     turnStartedAt = null;
     startedAt = endedAt = null;
     $('activity').replaceChildren();
@@ -983,8 +1029,8 @@
       .map((item) => pick(item.name, `${Math.max(1, Math.round(item.bytes / 1024))} KB`, () => { box.hidden = true; openFile(item.name); })));
   }
 
-  async function openFile(name) {
-    const response = await fetch(`/v1/agent/sessions/${current}/artifacts/${name}`, { headers: { Authorization: `Bearer ${token}` } });
+  async function openFile(name, session) {
+    const response = await fetch(`/v1/agent/sessions/${session || current}/artifacts/${name.split('/').map(encodeURIComponent).join('/')}`, { headers: { Authorization: `Bearer ${token}` } });
     if (!response.ok) { $('notice').textContent = 'That file could not be opened.'; return; }
     $('viewer-title').textContent = name;
     const frame = $('viewer-frame');
@@ -1062,7 +1108,7 @@
       return;
     }
     setOpen(false);
-    panel.begin({ api, select, fill, home: closeSettings, opening: () => { setOpen(true); closeSettings(); }, page, settings: (tab) => openSettings(tab, false) });
+    panel.begin({ api, select, fill, openFile, home: closeSettings, opening: () => { setOpen(true); closeSettings(); }, page, settings: (tab) => openSettings(tab, false) });
     voice.begin({
       api, tell, fill, keys: talkKeys,
       sound: (path, body) => ask(path, body).then((response) => response.blob()),
