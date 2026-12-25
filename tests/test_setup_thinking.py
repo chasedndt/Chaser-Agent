@@ -119,4 +119,4 @@ def test_the_list_never_waits_for_a_look_round_this_computer(monkeypatch) -> Non
     full = setup_thinking.overview()
     assert looked and [row["id"] for row in full["providers"]] == [row["id"] for row in quick["providers"]] and {row["here"] for row in full["providers"]} == {True}
     page = (Path(setup_thinking.__file__).parent / "console" / "app.js").read_text(encoding="utf-8")
-    assert "load('?quick=1')).then(() => load())" in page and "settingsTab === 'key' && !choosing" in page  # and it never redraws over a key being typed
+    assert "load('?quick=1')).then(() => load())" in page and "settingsTab === 'key' && (first || !choosing)" in page  # and it never redraws over a key being typed
