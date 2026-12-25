@@ -119,7 +119,7 @@ body[data-level][data-doing] .board .signal::before { opacity: 1; }
 .wave i { flex: 1; max-width: 5px; height: 26px; border-radius: 1px; background: var(--live); transform: scaleY(calc(.08 + .92 * var(--v, 0))); }
 body[data-doing="listening"][data-level="bar"] .wave { display: flex; }
 body[data-doing="listening"][data-level="bar"] .now { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }  /* still read aloud by a screen reader */
-body:is([data-doing="opening"], [data-doing="listening"], [data-doing="reading"], [data-doing="shown"]) :is(.tools, #chevron, #bar-mic) { display: none; }
+body:is([data-doing="opening"], [data-doing="listening"], [data-doing="reading"], [data-doing="shown"], [data-doing="speaking"]:not([data-level="full"])) :is(.tools, #chevron, #bar-mic) { display: none; }
 #talk-cancel:hover { color: var(--stop); }
 #talk-done { color: var(--live); }
 body:not([data-level="bar"]) #bar-mic { display: none; }
