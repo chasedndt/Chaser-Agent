@@ -37,11 +37,14 @@ def _here(provider: providers.Provider) -> bool | None:
     return None
 
 
-def overview() -> dict[str, Any]:
+def overview(look: bool = True) -> dict[str, Any]:
+    """Everything on offer. Without looking, the answer is immediate and leaves out what this computer already has."""
     settings = chaser_home.load()
     offered = _offered()
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        here = list(pool.map(_here, offered))
+    here: list[bool | None] = [None] * len(offered)
+    if look:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            here = list(pool.map(_here, offered))
     rows = [{"id": p.id, "label": p.label, "blurb": p.blurb, "group": providers.group(p), "needs_key": p.needs_key, "keys_page": p.keys_page,
              "asks_address": p.id == "custom", "saved": p.needs_key and providers.load_key(p.id)[1] != "none", "here": found}
             for p, found in zip(offered, here)]

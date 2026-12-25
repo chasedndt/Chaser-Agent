@@ -835,7 +835,7 @@ namespace Chaser.Overlay
             {
                 if (++misses < 4) return;
                 contact = false;
-                reason = "";
+                reason = "Chaser stopped answering.";
                 nextTry = DateTime.UtcNow.AddSeconds(10);
                 Send(new Dictionary<string, object> { { "type", "contact" }, { "ok", false } });
                 Paint("blocked");

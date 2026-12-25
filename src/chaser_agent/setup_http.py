@@ -46,7 +46,7 @@ def handle_get(handler: Any, runtime: Any) -> bool:
         handler._reply(200, overview(runtime, port))
         return True
     if parts.path == f"{PREFIX}/thinking":
-        handler._reply(200, setup_thinking.overview())
+        handler._reply(200, setup_thinking.overview(look=parts.query != "quick=1"))
         return True
     if parts.path == f"{PREFIX}/checks":
         online = (parse_qs(parts.query).get("online") or ["0"])[0] == "1"

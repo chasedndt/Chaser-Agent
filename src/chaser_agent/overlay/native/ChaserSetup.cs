@@ -349,6 +349,7 @@ namespace Chaser.Setup
         readonly CheckBox work = new CheckBox();
         readonly Image picture;
         readonly float scale;
+        const int Words = 150, WordsOverBox = 84, WordsOverLine = 40;  // the words stop short of the tick box or the line under them, which they'd otherwise cover
         int percent = -1;
         Action next;
         public int Result = 2;  // closed without finishing
@@ -369,8 +370,9 @@ namespace Chaser.Setup
             ForeColor = Cream;
             DoubleBuffered = true;
             int left = S(352), width = S(332);
-            Put(title, left, S(56), width, S(84), 23f, FontStyle.Bold, Cream);
-            Put(words, left, S(150), width, S(120), 10.5f, FontStyle.Regular, Quiet);
+            Put(title, left - S(4), S(52), width, S(84), 23f, FontStyle.Bold, Cream);  // big type sits further in than small type, so it starts further out
+            title.TextAlign = ContentAlignment.BottomLeft;
+            Put(words, left, S(150), width, S(Words), 10.5f, FontStyle.Regular, Quiet);
             work.SetBounds(left, S(240), width, S(48));
             work.Font = Face(9.5f, FontStyle.Regular);
             work.ForeColor = Cream;
@@ -407,7 +409,7 @@ namespace Chaser.Setup
             bool update = Work.Installed(ask.Folder);
             Say(update ? "Update Chaser" : "Meet Chaser",
                 update ? "Your settings, memories and work stay as they are. Chaser closes while it's replaced."
-                       : "Your own AI agent, on your own computer. It asks before it sends, buys or changes anything, and keeps a record of what it did.\r\n\r\nIt installs for you only. No administrator is needed.",
+                       : "Your own AI agent, on your own computer. It asks before it sends, buys, posts or deletes, and keeps a record of what it did.\r\n\r\nIt installs for you only. No administrator is needed.",
                 update ? "Update" : "Install Chaser", "Not now", delegate { Do(delegate(Action<int, string> tell) { Work.Install(ask, tell); }, Installed); });
         }
 
@@ -426,6 +428,7 @@ namespace Chaser.Setup
                 delegate { bool all = work.Checked; Do(delegate(Action<int, string> tell) { Work.Remove(ask, all, tell); }, delegate { Result = 0; Say("Chaser is gone", all ? "Your settings and work are in the Recycle Bin." : kept.Length > 0 ? "Your settings and work are still in " + kept + "." : "", "Close", "", delegate { Close(); }); }); });
             work.Text = "Also put my settings, memories and work in the Recycle Bin";
             work.Visible = kept.Length > 0;
+            if (kept.Length > 0) words.Height = S(WordsOverBox);
         }
 
         void Do(Action<Action<int, string>> act, Action after)
@@ -433,6 +436,7 @@ namespace Chaser.Setup
             work.Visible = false;
             Say(ask.Remove ? "Removing Chaser" : "Installing Chaser", "", "", "", null);
             percent = 0;
+            words.Height = S(WordsOverLine);
             ControlBox = false;
             var thread = new Thread(delegate()
             {
@@ -445,6 +449,7 @@ namespace Chaser.Setup
                 BeginInvoke((Action)delegate
                 {
                     percent = -1;
+                    words.Height = S(Words);
                     ControlBox = true;
                     if (wrong == null) after(); else { Result = 1; Say("That didn't work", wrong, "Try again", "Close", delegate { Do(act, after); }); }
                     Invalidate();

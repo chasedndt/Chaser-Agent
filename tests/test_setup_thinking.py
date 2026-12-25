@@ -109,3 +109,14 @@ def test_with_reserves_the_change_waits_for_a_restart(runtime, monkeypatch) -> N
     before = dict(runtime.reasoners)
     assert setup_thinking.choose(runtime, {"provider": "ollama"})["live"] is False
     assert runtime.reasoners == before and chaser_home.load()["provider"] == "ollama"
+
+
+def test_the_list_never_waits_for_a_look_round_this_computer(monkeypatch) -> None:
+    looked: list[str] = []
+    monkeypatch.setattr(setup_thinking, "_here", lambda provider: looked.append(provider.id) or True)
+    quick = setup_thinking.overview(look=False)
+    assert not looked and len(quick["providers"]) > 5 and {row["here"] for row in quick["providers"]} == {None}
+    full = setup_thinking.overview()
+    assert looked and [row["id"] for row in full["providers"]] == [row["id"] for row in quick["providers"]] and {row["here"] for row in full["providers"]} == {True}
+    page = (Path(setup_thinking.__file__).parent / "console" / "app.js").read_text(encoding="utf-8")
+    assert "load('?quick=1')).then(() => load())" in page and "settingsTab === 'key' && !choosing" in page  # and it never redraws over a key being typed

@@ -842,9 +842,10 @@
         return rows.length ? [el('h3', 'rail-title', name), ...rows.map((row) => thinkerRow(row, draw))] : [];
       }));
     };
-    const load = () => api('/v1/agent/setup/thinking').then((value) => { thinking = value; if (settingsTab === 'key') draw(); });
-    if (thinking) draw(); else now.append(el('p', 'hint', 'Looking at what this computer has…'));
-    load().catch((error) => { now.replaceChildren(el('p', 'result fail', error.message)); });
+    const load = (how = '') => api(`/v1/agent/setup/thinking${how}`).then((value) => { thinking = value; if (settingsTab === 'key' && !choosing) draw(); });
+    if (thinking) draw(); else now.append(el('p', 'hint', 'Getting the list…'));
+    // The list first, so you can choose straight away. Then what's already on this computer, which takes a moment.
+    (thinking ? Promise.resolve() : load('?quick=1')).then(() => load()).catch((error) => { now.replaceChildren(el('p', 'result fail', error.message)); });
   }
 
   function thinkerState(row) {
