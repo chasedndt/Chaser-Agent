@@ -80,8 +80,11 @@ def compile_setup(target: Path, icon: Path, *, payload: Path | None = None) -> P
 
 
 def _ready(folder: Path) -> None:
-    """Python's compiled form, made now so the first start on someone's computer is quick. It's marked as never needing a check against the source."""
-    done = subprocess.run([str(folder / "python" / "python.exe"), "-I", "-m", "compileall", "-q", "-j", str(WORKERS), "--invalidation-mode", "unchecked-hash", "-s", str(folder), "-p", OURS, str(folder / "python" / "Lib"), str(folder / "app" / "src")],
+    """Python's compiled form, made now so the first start on someone's computer is quick. It's marked as never needing a check against the source.
+
+    -B and -f go together: starting Python saves the files it uses itself with this computer's folders in them, and they'd then be passed over.
+    """
+    done = subprocess.run([str(folder / "python" / "python.exe"), "-I", "-B", "-m", "compileall", "-q", "-f", "-j", str(WORKERS), "--invalidation-mode", "unchecked-hash", "-s", str(folder), "-p", OURS, str(folder / "python" / "Lib"), str(folder / "app" / "src")],
                           capture_output=True, text=True, timeout=COMPILE_WAIT, cwd=folder, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if done.returncode:
         raise builder.CannotBuild(f"Python couldn't prepare its files:\n{(done.stdout + done.stderr).strip()[-1500:]}")
@@ -90,7 +93,7 @@ def _ready(folder: Path) -> None:
 def _bill(folder: Path) -> dict[str, object]:
     """What's inside, in SPDX form: ours, Python with the libraries it reports, Microsoft's WebView2 libraries and the typefaces."""
     ask = "import json,platform,sqlite3,ssl,zlib,pyexpat;print(json.dumps({'CPython':platform.python_version(),'OpenSSL':ssl.OPENSSL_VERSION.split()[1],'SQLite':sqlite3.sqlite_version,'zlib':zlib.ZLIB_RUNTIME_VERSION,'Expat':pyexpat.EXPAT_VERSION.replace('expat_','')}))"
-    found = json.loads(subprocess.run([str(folder / "python" / "python.exe"), "-I", "-c", ask], capture_output=True, text=True, timeout=SIGN_WAIT, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout)
+    found = json.loads(subprocess.run([str(folder / "python" / "python.exe"), "-I", "-B", "-c", ask], capture_output=True, text=True, timeout=SIGN_WAIT, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout)
     licences = {"CPython": "PSF-2.0", "OpenSSL": "Apache-2.0", "SQLite": "blessing", "zlib": "Zlib", "Expat": "MIT"}
     rows = [("Chaser Agent", __version__, "MIT"), *((name, version, licences[name]) for name, version in found.items()),
             ("Microsoft.Web.WebView2", "", "LicenseRef-WebView2"), ("Geist and Geist Mono", "", "OFL-1.1"), ("Mona Sans", "", "OFL-1.1")]
@@ -113,8 +116,13 @@ def private_words() -> list[bytes]:
 
 def leaks(folder: Path) -> list[str]:
     words = [word.lower() for word in private_words()]
-    return [path.relative_to(folder).as_posix() for path in sorted(folder.rglob("*"))
-            if path.is_file() and path.suffix not in STORED and any(word in path.read_bytes().lower() for word in words)]
+    found = []
+    for path in sorted(folder.rglob("*")):
+        if path.is_file() and path.suffix not in STORED:
+            held = path.read_bytes().lower()
+            if any(word in held for word in words):
+                found.append(path.relative_to(folder).as_posix())
+    return found
 
 
 def _zip(folder: Path, target: Path) -> None:

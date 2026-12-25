@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -41,6 +43,19 @@ def test_this_computers_own_details_stop_a_release(tmp_path: Path, monkeypatch: 
     (box / "c.json").write_text(json.dumps({"made": str(home)}), encoding="utf-8")
     (box / "d.txt").write_text("made on their-laptop", encoding="utf-8")
     assert releaser.leaks(box) == ["a.pyc", "b.dll", "c.json", "d.txt"]
+
+
+def test_pythons_prepared_files_do_not_name_the_folder_they_were_made_in(tmp_path: Path) -> None:
+    """A small stand-in for the folder, run with this Python. Starting Python must not save files of its own there first."""
+    source = Path(sys.base_prefix)
+    folder = tmp_path / "SecretPlace" / "Chaser"
+    shutil.copytree(source, folder / "python", ignore=lambda at, names: [name for name in names if name in {"__pycache__", "site-packages", "test", "tcl", "Doc", "Tools", "Scripts", "include", "libs", "share", "idlelib", "tkinter", "ensurepip", "lib2to3", "pydoc_data", "turtledemo"} or (Path(at) == source / "Lib" and name in {"unittest", "xml", "distutils", "msilib"})])
+    (folder / "app" / "src").mkdir(parents=True)
+    (folder / "app" / "src" / "one.py").write_text("print(1)\n", encoding="utf-8")
+    releaser._ready(folder)
+    made = list(folder.rglob("*.pyc"))
+    assert len(made) > 200 and not [path for path in made if b"SecretPlace" in path.read_bytes()]
+    assert not subprocess.run([str(folder / "python" / "python.exe"), "-I", "-c", "import json, asyncio"], timeout=240).returncode
 
 
 def test_a_signing_command_that_leaves_no_signature_is_a_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
