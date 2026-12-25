@@ -153,17 +153,30 @@ def test_the_open_keys_avoid_other_assistants_keys() -> None:
     assert shortcuts.label(chaser_home.DEFAULT_SHORTCUTS["summon"]) == chaser_home.DEFAULT_SHORTCUTS["summon"]
 
 
+def test_the_window_looks_at_the_talk_keys_and_at_no_others() -> None:
+    """Holding Ctrl and the Windows key starts it. Any other key only makes it give way, and which key it was is never kept or sent."""
+    source = NATIVE.read_text(encoding="utf-8")
+    look = source.split("void LookAtKeys()")[1].split("void Talk(string what)")[0]
+    assert "if (all) for (int key = 8;" in look and "other = (key < 0x10" in look  # only while the talk keys are down, and only yes or no
+    assert re.findall(r'names\.Add\(([^)]+)\)', look) == ['"ctrl"', '"alt"', '"shift"', '"win"', "own.Key"]  # what the page may be told, for its lights
+    assert look.index("if (!watchingKeys)") < look.index("names.Add") and "SetWindowsHookEx" not in source
+    words = (NATIVE.parent / "ChaserKeys.cs").read_text(encoding="utf-8")
+    assert "engine.SetInputToNull();" in words and "SpeechRecognitionEngine" in words  # Windows' own, on this computer, and it lets go of the microphone
+    page = (CONSOLE / "voice.js").read_text(encoding="utf-8")
+    assert page.index("state = 'reading';\n      hud.ears(false);") > 0 and "hud.ears(true);" in page.split("state = 'listening';")[1][:120]
+
+
 # --- The program and the page --------------------------------------------------------------------
 
 def test_a_message_from_the_page_can_only_move_the_window() -> None:
     """The page talks to the window through a short list of words. None of them runs, reads or approves anything."""
     source = NATIVE.read_text(encoding="utf-8")
     page_words = set(re.findall(r'case "([a-z]+)":', source.split("void OnPage(")[1].split("// --- Commands")[0]))
-    assert page_words == {"ready", "level", "view", "drag", "hide", "start", "keys", "talking"}
+    assert page_words == {"ready", "level", "view", "drag", "hide", "start", "keys", "talking", "peek", "small", "ears", "lights"}
     note_words = set(re.findall(r'act == "([a-z]+)"', source.split("void OnNote(")[1].split("void StartDrag(")[0]))
     assert note_words == {"start", "hide", "close", "drag"}
     pipe_words = set(re.findall(r'act [!=]= "([a-z]+)"', source.split("> Obey(")[1].split("// --- Windows")[0]))
-    assert pipe_words == {"show", "hide", "toggle", "level", "capture", "summon", "quit", "status"}
+    assert pipe_words == {"show", "hide", "toggle", "level", "capture", "summon", "quit", "status", "peek"}
     assert "AreHostObjectsAllowed = false" in source and "IsInPrivateModeEnabled = true" in source and "AreDevToolsEnabled = false" in source
 
 
@@ -200,6 +213,35 @@ def test_the_page_says_chaser_and_draws_no_pills() -> None:
     for name in ("look.css", "overlay.css", "app.css", "panel.css"):
         style = (CONSOLE / name).read_text(encoding="utf-8")
         assert all(float(size) <= 12 for size in re.findall(r"border-radius:\s*(\d+(?:\.\d+)?)px", style)) and "999" not in style, name
+
+
+def test_every_small_shape_shows_what_chaser_is_doing() -> None:
+    """Small, there are no words: the picture has to say it's listening, working something out, working, stuck or waiting for you."""
+    source, page = NATIVE.read_text(encoding="utf-8"), (CONSOLE / "overlay.js").read_text(encoding="utf-8")
+    style, voice = (CONSOLE / "overlay.css").read_text(encoding="utf-8"), (CONSOLE / "voice.js").read_text(encoding="utf-8")
+    assert 'which == "icon" || which == "side"' in source and "level === 'icon' || level === 'side'" in page
+    named = set(re.findall(r"(\w+): '", page.split("const DOING = {")[1].split("};")[0]))
+    assert named == {"opening", "listening", "reading", "shown", "speaking", "working", "needs", "blocked", "done"}
+    assert all(f'[data-doing="{name}"]' in style for name in named)
+    # The ring is whole on every side at both shapes, follows the window's own corners, and every state moves in its own way.
+    assert '[data-level="side"] .signal' not in style and "--round: 8px;" in style and "int corners = full ? 1 : 2;" in source
+    moves = {name: re.search(rf'\[data-doing="{name}"\][^{{]*\.signal::(?:before|after) \{{[^}}]*animation: (\w+)', style) for name in named}
+    assert all(moves.values()) and all(f"@keyframes {move.group(1)} " in style for move in moves.values())
+    assert "feed.waiting && (free ||" in page  # what needs you is never hidden behind "finished"
+    faces = set(re.findall(r"'([a-z-]+)'", page.split("now !== told && {")[1].split("}")[0]))
+    assert faces == {"awaiting-approval", "tracking", "dormant"} and all((builder.PICTURE.parent / f"{name}.mp4").is_file() for name in faces)
+    # Holding the keys keeps the shape it was in: no jump to another size before it can listen.
+    talk = source.split("void Talk(string what)")[1].split("void HoldEscape(")[0]
+    assert "SetLevel(" not in talk and "if (!contact) { Peek(true);" in talk
+    # The keys can be tried before they matter, and what's said then is never sent.
+    app = (CONSOLE / "app.js").read_text(encoding="utf-8")
+    assert "if (deaf) return;" in voice.split("function talk(")[1][:80] and "voice.deaf(Boolean(capturing));" in (CONSOLE / "app.js").read_text(encoding="utf-8")
+    assert "if (practice) { off(); stage('heard', text); return; }" in voice.split("function confirm(text) {")[1].split("words = text;")[0]
+    assert "const GUIDE = ['you', 'memory', 'look', 'key', 'shortcuts']" in app and "practiceBox(), talkChoice()," in app
+    assert all("voice.practise(null);" in app.split(f"function {name}() {{")[1][:120] for name in ("renderSettings", "closeSettings"))
+    # The bars are drawn from the microphone itself, and there's always a way to cancel on screen.
+    assert "await new Promise((heard, reject)" in voice.split("async function opened(")[1].split("async function listen(")[0]  # "Listening" waits for sound
+    assert "meter(Math.sqrt(" in voice and "'--level', level" in voice and "$('talk-cancel').hidden = false" in voice
 
 
 @windows_only

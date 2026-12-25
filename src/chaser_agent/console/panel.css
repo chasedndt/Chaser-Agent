@@ -191,3 +191,19 @@ body[data-level="full"] .settings-tabs { flex-direction: column; gap: 2px; paddi
 body[data-level="full"] .settings-tabs button { min-height: 38px; }
 body[data-level="full"] .settings .view-body { padding: 10px var(--side) 64px 3px; }
 body[data-level="full"] .settings-foot { grid-column: 2; padding-inline: 0; }
+
+/* --- What Chaser thinks with: one line each, and the one you press opens. --- */
+.thinkers { margin-top: 18px; }
+.thinkers .rail-title { padding-inline: 0; }
+.thinker { border-bottom: 1px solid var(--line); }
+.thinker > button { display: grid; grid-template-columns: 1fr auto; gap: 1px 16px; width: 100%; padding: 11px 0 12px; }
+.thinker b { font-weight: 580; }
+.thinker > button:hover b { color: var(--accent); }
+.thinker .blurb { grid-column: 1 / -1; color: var(--mute); }
+.thinker .state { color: var(--mute); }
+.thinker .state.on { color: var(--accent); font-weight: 620; }
+.thinker-form { display: grid; gap: 12px; padding: 2px 0 20px; }
+.thinker-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
+.chaseos { margin-top: 34px; padding-top: 22px; border-top: 2px solid var(--accent); max-width: 62ch; }
+.chaseos p { margin-top: 8px; color: var(--soft); text-wrap: pretty; }
+.chaseos a { font-weight: 600; }

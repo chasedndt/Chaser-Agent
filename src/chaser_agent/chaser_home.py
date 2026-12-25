@@ -18,7 +18,7 @@ SETTINGS_FILE = "settings.json"
 DEFAULT_PORT = 8765
 DEFAULT_MEMORY_LIMIT_MB = 1500
 DEFAULT_SHORTCUTS = {"stop": "Ctrl+Alt+Pause", "stop_fallback": "Ctrl+Alt+Shift+S", "take_over": "Ctrl+Alt+Shift+T", "summon": "Ctrl+Alt+Shift+C",
-                     "talk": "Ctrl+Alt+Shift+Space"}
+                     "talk": "Ctrl+Win"}
 FIELDS = {"data_dir", "port", "packs", "reviewer", "memory_limit_mb", "shortcuts", "onboarded_at", "provider", "model", "base_url", "channels", "voice_model_dir", "reserves", "limits", "mcp_servers",
           "browser", "blocked_tools", "voice"}
 

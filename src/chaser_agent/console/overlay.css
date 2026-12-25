@@ -10,14 +10,119 @@
 /* The number of things waiting sits on Chaser's picture at every size. */
 .count { position: absolute; z-index: 3; right: 4px; bottom: 4px; min-width: 20px; padding: 0 4px; border-radius: 3px; background: var(--ask-fill); color: #2c1700; font-size: .8125rem; font-weight: 750; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
 
-/* --- The icon: 64 by 64, one picture and a number. --- */
-body[data-level="icon"] .top { display: block; height: 100vh; padding: 0; }
-body[data-level="icon"] .top > :not(.face) { display: none; }
-body[data-level="icon"] .face { width: 100vw; height: 100vh; }
-body[data-level="icon"] .face::after { content: ""; position: absolute; inset: 0; z-index: 2; box-shadow: inset 0 0 0 1px var(--line-2); pointer-events: none; }
-body[data-level="icon"] .hud[data-tone="live"] .face::after { box-shadow: inset 0 0 0 2px var(--live); }
-body[data-level="icon"][data-needs="yes"] .face::after { box-shadow: inset 0 0 0 3px var(--ask-fill); animation: breathe 4s ease-in-out infinite; }
-@keyframes breathe { 50% { opacity: .45; } }
+/* --- Small: a head in a box, or a tab on the side of the screen. One picture, and what Chaser is doing. --- */
+body:is([data-level="icon"], [data-level="side"]) .top { display: block; height: 100vh; padding: 0; }
+body:is([data-level="icon"], [data-level="side"]) .top > :not(.face) { display: none; }
+body:is([data-level="icon"], [data-level="side"]) .face { width: 100vw; height: 100vh; }
+/* At the side there's room for all of Chaser, head to foot. */
+body[data-level="side"] .face { background: linear-gradient(#000105 50%, #30474b 0); }
+body[data-level="side"] .face .stage { inset: 8px auto auto 50%; width: 98px; height: 98px; margin-left: -51px; transform: none; }
+
+body[data-level="side"] .count { right: 50%; transform: translateX(50%); bottom: 9px; }
+
+/* --- What Chaser is doing, drawn round its picture: the same at every size, so one look is enough. Each state moves in its
+   own way, so it's clear without the colour. The ring is whole on every side, and its corners are the window's own.
+   Listening: it swells with your voice. Understanding: two lights chase each other. Working: one light goes round.
+   Needs you: it knocks. Lost contact: it's broken, and turns back and forth looking. Finished: it closes once, then rests. --- */
+@property --turn { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@property --drawn { syntax: "<angle>"; inherits: false; initial-value: 360deg; }
+@property --gap { syntax: "<percentage>"; inherits: false; initial-value: 100%; }  /* how lit the part not drawn yet is: all of it at the end, so the ring closes without a seam */
+.signal { --ring: var(--line-2); --thick: 2px; --round: 8px; position: absolute; inset: 0; z-index: 2; display: flex; align-items: flex-end; justify-content: center; gap: 3px; padding-bottom: 10px; border-radius: var(--round); overflow: hidden; pointer-events: none; }
+body[data-level="bar"] .signal { --round: 8px 0 0 8px; }
+body[data-level="panel"] .signal { --round: 8px 0 0 0; }
+body[data-level="full"] .signal { display: none; }
+.signal::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: var(--thick); background: var(--ring); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.signal::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--ring); border-radius: inherit; opacity: 0; }  /* the ring's echo, which moves in from it */
+body:not([data-level="icon"], [data-level="side"])[data-doing="idle"] .signal::before { opacity: 0; }
+.signal i { width: 4px; height: 20px; border-radius: 1px; background: var(--live); transform-origin: 50% 100%; transform: scaleY(calc(.16 + .84 * var(--v, 0))); opacity: 0; }
+
+body[data-doing="opening"] .signal { --ring: var(--live); --thick: 3px; }
+body[data-doing="opening"] .signal::before { background: conic-gradient(var(--ring) var(--drawn), color-mix(in oklab, var(--ring) var(--gap), #04100e) 0); animation: draw .5s ease-out both; }
+
+body[data-doing="listening"] .signal { --ring: var(--live); --thick: calc(3px + 2px * var(--level, 0)); background: linear-gradient(transparent 52%, #04100ed9 88%); box-shadow: inset 0 0 calc(6px + 26px * var(--level, 0)) color-mix(in oklab, var(--live) calc(35% + 60% * var(--level, 0)), transparent); }
+body[data-doing="listening"] .signal::before { background: conic-gradient(from var(--turn), var(--live) 0 62%, #f2fffb 80%, var(--live) 98%); animation: turn 2.4s linear infinite; }
+body[data-doing="listening"] .signal::after { opacity: calc(.12 + .7 * var(--level, 0)); transform: scale(calc(.92 - .16 * var(--level, 0))); }
+body[data-doing="listening"] .signal i { opacity: 1; }
+
+body:is([data-doing="reading"], [data-doing="working"]) .signal { --thick: 4px; --rest: color-mix(in oklab, var(--live) 26%, #04100e); }
+body[data-doing="reading"] .signal::before { background: conic-gradient(from var(--turn), var(--rest) 0 14%, var(--live) 38%, #f2fffb 44%, var(--rest) 50% 64%, var(--live) 88%, #f2fffb 94%, var(--rest)); animation: turn 1.3s linear infinite; }
+body[data-doing="working"] .signal::before { background: conic-gradient(from var(--turn), var(--rest) 0 42%, var(--live) 86%, #f2fffb 94%, var(--rest)); animation: turn 2.8s linear infinite; }
+
+body:is([data-doing="shown"], [data-doing="done"]) .signal { --ring: var(--accent); --thick: 4px; }
+body:is([data-doing="shown"], [data-doing="done"]) .signal::before { background: conic-gradient(var(--ring) var(--drawn), color-mix(in oklab, var(--ring) var(--gap), #04100e) 0); animation: draw .7s ease-in-out both; }
+body:is([data-doing="shown"], [data-doing="done"]) .signal::after { animation: echo .9s .6s ease-out; }
+
+body[data-doing="speaking"] .signal { --ring: var(--accent); --thick: calc(3px + 2px * var(--level, 0)); }
+body[data-doing="speaking"] .signal::after { animation: say 1.25s linear infinite; }  /* yours moves in to it; its own moves out to you */
+
+body[data-doing="needs"] .signal { --ring: var(--ask-fill); --thick: 4px; }
+body[data-doing="needs"] .signal::after { animation: knock 3.2s ease-out infinite; }
+
+body[data-doing="blocked"] .signal { --ring: var(--stop); --thick: 4px; }
+body[data-doing="blocked"] .signal::before { background: repeating-conic-gradient(from var(--turn), var(--stop) 0 64deg, color-mix(in oklab, var(--stop) 16%, #04100e) 0 90deg); animation: search 3.6s ease-in-out infinite; }
+
+@keyframes turn { to { --turn: 360deg; } }
+@keyframes draw { from { --drawn: 0deg; } from, 88% { --gap: 22%; } }
+@keyframes echo { from { opacity: .9; transform: none; } to { opacity: 0; transform: scale(.7); } }
+@keyframes say { from { opacity: .95; transform: scale(.62); } 80% { opacity: .5; } to { opacity: 0; transform: none; } }
+@keyframes knock { 0%, 26% { opacity: .95; transform: none; } 22% { opacity: 0; transform: scale(.76); } 60%, 100% { opacity: 0; transform: scale(.7); } }
+@keyframes search { 0%, 100% { --turn: -34deg; } 40%, 50% { --turn: 58deg; } 72%, 78% { --turn: 6deg; } }
+
+/* The words as you say them. Each one arrives by itself; the ones still being guessed are fainter. */
+.live-words { display: none; overflow: hidden; color: var(--text); }
+.live-words span { margin-right: .28em; animation: word .22s ease-out; }
+.live-words .guess { opacity: .62; }
+@keyframes word { from { opacity: 0; transform: translateY(5px); } }
+body[data-words] .top .live-words { display: block; max-height: 2.7em; font-size: .9375rem; line-height: 1.35; }
+.live-words span { display: inline-block; }
+body[data-words] .top :is(.wave, .now) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Keys drawn as keys: a face, a side you see the depth of, and light from inside while you hold the real one. */
+.keycaps { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 5px; }
+.keycaps .plus { color: var(--mute); font-size: .8125rem; }
+.key { --side: #b9b19c; display: inline-grid; place-items: center; min-width: 34px; height: 30px; padding: 0 9px; border: 1px solid #a9a18c; border-radius: 6px; background: linear-gradient(#fffdf6, #e9e2d0); box-shadow: 0 3px 0 var(--side), 0 5px 7px #0000002e; color: #1d2b27; font: 600 .8125rem/1 var(--sans, inherit); letter-spacing: 0; transition: transform .07s, box-shadow .07s, background .12s, color .12s; }
+.key.lit { --side: #0b6b57; transform: translateY(2px); border-color: #a9fff0; background: radial-gradient(circle at 50% 30%, #e9fffa, #74f0d2 70%); box-shadow: 0 1px 0 var(--side), 0 0 9px #74f0d2, 0 0 30px #74f0d2b3; color: #04241d; }
+.win-mark { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5px; width: 15px; height: 15px; }
+.win-mark i { background: currentColor; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Trying them: Chaser, the keys, and your words arriving over them. */
+.practice { margin: 12px 0 30px; }
+.board { --live: #74f0d2; --accent: #a4f2c9; --stop: #ff8c9e; --ask-fill: #ffc05e; --line-2: #4d6a62; --mute: #a9bdb5; --text: #f8f2e2; position: relative; display: grid; grid-template-columns: 108px 1fr; align-items: stretch; min-height: 164px; overflow: hidden; border-radius: 12px; background: radial-gradient(120% 130% at 72% 118%, #17614f, #0a2a23 58%, #061a16); color: var(--text); }
+.board .demo { width: 108px; height: auto; border-radius: 0; }
+.board .demo .stage { inset: 0; width: 100%; height: 100%; margin: 0; transform: none; }
+.board .demo .stage img { width: 100%; height: 100%; object-fit: cover; object-position: 46% 0; }
+.board .over { position: relative; display: grid; align-content: center; justify-items: center; gap: 14px; min-width: 0; padding: 18px 16px 24px; }
+.board .key { min-width: 62px; height: 58px; padding: 0 14px; border-radius: 9px; box-shadow: 0 6px 0 var(--side), 0 12px 18px #0007; font-size: 1.0625rem; }
+.board .key.lit { transform: translateY(4px); box-shadow: 0 2px 0 var(--side), 0 0 14px #74f0d2, 0 0 54px #74f0d2cc; }
+.board .keycaps { gap: 12px 9px; justify-content: center; transition: transform .2s ease-out, opacity .2s; }
+.board .win-mark { width: 24px; height: 24px; gap: 2px; }
+.board .plus { font-size: 1.125rem; }
+/* The words come in over the keys, which stay lit behind them. */
+.board .live-words, .board .heard { position: absolute; inset: auto 0 0; max-height: 100%; margin: 0; padding: 30px 16px 14px; overflow: hidden; background: linear-gradient(transparent, #04130ff0 34%); color: #ffffff; font-size: 1.0625rem; font-weight: 560; line-height: 1.38; text-align: center; overflow-wrap: anywhere; }
+body[data-words] .board .live-words { display: block; }
+body[data-words] .board .keycaps, .board[data-now="heard"] .keycaps { transform: translateY(-20px); }
+.board .heard:empty { display: none; }
+body[data-level] .board .signal { --round: 12px 0 0 12px; display: flex; }
+body[data-level][data-doing] .board .signal::before { opacity: 1; }
+.practice-foot { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
+.practice-line { flex: 1; min-width: 0; margin: 0; }
+.practice-foot .control { flex: none; }
+.talk-choice { margin-bottom: 34px; }
+.choosing { display: grid; place-items: center; min-height: 64px; font-size: 1.125rem; font-weight: 600; }
+.other-ways { margin-top: 26px; }
+.other-ways summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
+@media (max-width: 400px) { .board { grid-template-columns: 84px 1fr; } .board .demo { width: 84px; } .board .key { min-width: 48px; height: 48px; padding: 0 10px; } }
+
+/* --- Your voice on the bar. While you talk the words make way for it, and the window's own controls for Cancel and Done. --- */
+.wave { display: none; align-items: center; gap: 3px; height: 26px; overflow: hidden; }
+.wave i { flex: 1; max-width: 5px; height: 26px; border-radius: 1px; background: var(--live); transform: scaleY(calc(.08 + .92 * var(--v, 0))); }
+body[data-doing="listening"][data-level="bar"] .wave { display: flex; }
+body[data-doing="listening"][data-level="bar"] .now { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }  /* still read aloud by a screen reader */
+body:is([data-doing="opening"], [data-doing="listening"], [data-doing="reading"], [data-doing="shown"], [data-doing="speaking"]:not([data-level="full"])) :is(.tools, #chevron, #bar-mic) { display: none; }
+#talk-cancel:hover { color: var(--stop); }
+#talk-done { color: var(--live); }
+body:not([data-level="bar"]) #bar-mic { display: none; }
 
 /* --- The window's own controls, only where there's a window to control. --- */
 .hosted .top { user-select: none; }

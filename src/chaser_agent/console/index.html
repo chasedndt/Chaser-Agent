@@ -62,12 +62,17 @@
         <video muted loop playsinline disablepictureinpicture disableremoteplayback></video>
         <img src="/assets/motion/dormant.png" alt="">
       </span>
+      <span class="signal" id="signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
     </button>
     <button type="button" class="status" id="toggle-text" aria-hidden="true" tabindex="-1">
       <span class="state"><b id="state-text">Connecting</b><small id="meta"></small></span>
       <span class="now" id="now" aria-live="polite"></span>
+      <span class="wave" id="wave" aria-hidden="true"></span>
+      <span class="live-words" id="live-words" aria-hidden="true"></span>
     </button>
-    <span class="meter" id="meter" aria-hidden="true" hidden><i></i><i></i><i></i><i></i><i></i></span>
+    <button type="button" class="ghost talk-key" id="bar-mic" aria-label="Talk to Chaser" title="Press and talk, or hold while you talk" hidden><svg class="icon"><use href="#i-mic"/></svg></button>
+    <button type="button" class="ghost talk-key" id="talk-cancel" aria-label="Cancel" title="Cancel (Esc)" hidden><svg class="icon"><use href="#i-close"/></svg></button>
+    <button type="button" class="ghost talk-key" id="talk-done" aria-label="Done talking" title="Done" hidden><svg class="icon"><use href="#i-check"/></svg></button>
     <button type="button" class="stop" id="stop" hidden>Stop</button>
     <button type="button" class="side-toggle" id="right-toggle" data-side="right"></button>
     <button type="button" class="ghost" id="chevron" aria-label="Show or hide details"><svg class="icon"><use href="#i-down"/></svg></button>
@@ -144,9 +149,16 @@
   </section>
 </main>
 
+<template id="chaseos">
+  <h3>Using more than one AI?</h3>
+  <p>Chaser works on its own. ChaseOS is the bigger home for it, on your own computer: it gives each AI you use your work to start from, shows what each one is doing, and remembers what was done and who said yes.</p>
+  <p><a href="https://chaseos.ai" target="_blank" rel="noopener">See ChaseOS</a></p>
+</template>
+
 <template id="about">
   <h3>Chaser <span class="about-version"></span></h3>
   <p>Open source under the <a href="https://github.com/chasedndt/Chaser-Agent/blob/main/LICENSE" target="_blank" rel="noopener">MIT licence</a>, with <a href="https://github.com/chasedndt/Chaser-Agent/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">third-party notices</a>.</p>
+  <p>Chaser doesn't update itself. <a href="https://github.com/chasedndt/Chaser-Agent/releases" target="_blank" rel="noopener">See the latest version</a> and install it over this one.</p>
   <p><a href="https://chaseintech.com/terms/" target="_blank" rel="noopener">Terms</a>, <a href="https://chaseintech.com/privacy/" target="_blank" rel="noopener">Privacy</a> and <a href="https://chaseintech.com/ai-and-agents/" target="_blank" rel="noopener">AI and agents</a>.</p>
   <p>Answers, drafts and briefs here are written by AI models. Check them before you rely on them.</p>
 </template>

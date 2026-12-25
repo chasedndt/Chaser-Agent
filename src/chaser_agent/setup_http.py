@@ -1,4 +1,4 @@
-"""Settings routes for the HUD: the Cloud key, the pre-flight checks, your name and the shortcuts.
+"""Settings routes for the HUD: what Chaser thinks with, the Cloud key, the pre-flight checks, your name and the shortcuts.
 
 Mounted under /v1/agent/setup, behind the same loopback, origin and token checks as every agent
 route. A key goes in and is never sent back: replies say only whether one is saved and in use.
@@ -9,11 +9,11 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from chaser_agent import chaser_home, cloud_key, setup_checks, shortcuts
+from chaser_agent import chaser_home, cloud_key, setup_checks, setup_thinking, shortcuts
 from chaser_agent.overlay import launcher
 
 PREFIX = "/v1/agent/setup"
-POSTS = {f"{PREFIX}/key", f"{PREFIX}/key/remove", f"{PREFIX}/profile", f"{PREFIX}/shortcuts"}
+POSTS = {f"{PREFIX}/key", f"{PREFIX}/key/remove", f"{PREFIX}/profile", f"{PREFIX}/shortcuts", f"{PREFIX}/thinking", f"{PREFIX}/thinking/forget"}
 MAX_REVIEWER = 60
 
 
@@ -33,6 +33,7 @@ def overview(runtime: Any, port: int) -> dict[str, Any]:
     return {
         "onboarded": bool(settings.get("onboarded_at")), "reviewer": settings.get("reviewer") or "",
         "data_dir": str(runtime.data_dir), "port": port, "key": _key_state(runtime),
+        "chaseos_here": chaser_home.detect_chaseos() is not None,
         "shortcuts": shortcuts.overview(settings["shortcuts"], launcher.held_keys()),
         "shortcuts_note": "Open, Talk and Stop work in every app while Chaser's window is on. Take over does nothing yet: it's kept for when Chaser can use the mouse and keyboard.",
     }
@@ -43,6 +44,9 @@ def handle_get(handler: Any, runtime: Any) -> bool:
     port = handler.server.server_port
     if parts.path == PREFIX:
         handler._reply(200, overview(runtime, port))
+        return True
+    if parts.path == f"{PREFIX}/thinking":
+        handler._reply(200, setup_thinking.overview(look=parts.query != "quick=1"))
         return True
     if parts.path == f"{PREFIX}/checks":
         online = (parse_qs(parts.query).get("online") or ["0"])[0] == "1"
@@ -80,6 +84,12 @@ def handle_post(handler: Any, runtime: Any, request: dict[str, Any]) -> None:
                 cloud.set_key("")
             runtime.refresh_routes()
             handler._reply(200, {"removed": removed, "key": _key_state(runtime)})
+            return
+        if route == f"{PREFIX}/thinking":
+            handler._reply(200, setup_thinking.choose(runtime, request))
+            return
+        if route == f"{PREFIX}/thinking/forget":
+            handler._reply(200, setup_thinking.forget(runtime, str(request.get("provider") or "")))
             return
         if route == f"{PREFIX}/profile":
             if set(request) - {"reviewer", "onboarded"}:

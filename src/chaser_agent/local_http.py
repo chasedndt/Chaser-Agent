@@ -173,6 +173,7 @@ class SlidingWindowLimiter:
 
 class LocalHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 64  # Python lets 5 wait, and a busy computer then refuses its own page
 
     def __init__(
         self,
