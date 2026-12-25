@@ -69,6 +69,8 @@ namespace Chaser.Overlay
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+        public static bool Down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(Point point, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEvent callback, uint pid, uint tid, uint flags);
         [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
@@ -340,6 +342,9 @@ namespace Chaser.Overlay
         int waiting = -1, misses, talkKey;
         uint talkMods;
         bool escHeld, listening;
+        LiveWords ears;
+        volatile uint holdMods;  // the talk keys, when they're only Ctrl, Alt, Shift and the Windows key
+        volatile bool watchingKeys;  // the page is showing the keys, so it wants to light them
         HashSet<string> needing = new HashSet<string>(), ended = new HashSet<string>();
         Point grab;
         DateTime nextTry = DateTime.MinValue;
@@ -370,6 +375,8 @@ namespace Chaser.Overlay
             held.Tick += delegate { if ((Native.GetAsyncKeyState(talkKey) & 0x8000) == 0) { held.Stop(); Talk("up"); } };
             onForeground = delegate { if (IsHandleCreated && !quitting) BeginInvoke((Action)Watch); };
             BuildTray();
+            ears = new LiveWords(delegate(string sure, string maybe) { Post(delegate { Send(new Dictionary<string, object> { { "type", "words" }, { "sure", sure }, { "maybe", maybe } }); }); });
+            new Thread(LookAtKeys) { IsBackground = true, Name = "talk keys" }.Start();
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -729,7 +736,53 @@ namespace Chaser.Overlay
         /// <summary>The talk keys went down or up. Chaser shows that it's listening at whatever size it is; the window you're in keeps the keyboard.</summary>
         readonly Stopwatch clock = Stopwatch.StartNew();
 
-        void Talk(string what)
+        void Post(Action work) { if (IsHandleCreated && !quitting) try { BeginInvoke(work); } catch (InvalidOperationException) { } }
+
+        /// <summary>
+        /// Which of the talk keys are down, forty times a second. While they are, it also checks whether any other key joined them,
+        /// without looking at which. While the page is showing the shortcuts, it's told which of those keys are down so it can light them.
+        /// </summary>
+        void LookAtKeys()
+        {
+            var keysNow = new HeldKeys();
+            string lit = "";
+            bool masked = false;
+            while (!quitting)
+            {
+                Thread.Sleep(25);
+                uint want = holdMods, down = 0;
+                if (Native.Down(0x12)) down |= 1;
+                if (Native.Down(0x11)) down |= 2;
+                if (Native.Down(0x10)) down |= 4;
+                if (Native.Down(0x5B) || Native.Down(0x5C)) down |= 8;
+                bool all = want != 0 && (down & want) == want, any = (down & want) != 0;
+                // Let go of by itself, the Windows key opens Start. A key that does nothing, pressed with it, tells Windows it was part of a shortcut.
+                if ((down & 8) == 0) masked = false;
+                else if (!masked && (all || (watchingKeys && down != 8))) { masked = true; Native.keybd_event(0xE8, 0, 0, UIntPtr.Zero); Native.keybd_event(0xE8, 0, 2, UIntPtr.Zero); }
+                bool other = false;
+                if (any && down != 0)
+                {
+                    other = (down & ~want) != 0;
+                    if (all) for (int key = 8; key < 0xE0 && !other; key++) other = (key < 0x10 || key > 0x12) && key != 0x5B && key != 0x5C && (key < 0xA0 || key > 0xA5) && Native.Down(key);
+                }
+                foreach (KeyValuePair<string, long> told in keysNow.Look(all, any, other, clock.ElapsedMilliseconds)) { string what = told.Key; long at = told.Value; Post(delegate { Talk(what, at); }); }
+                if (!watchingKeys) { lit = ""; continue; }
+                var names = new List<string>();
+                if ((down & 2) != 0) names.Add("ctrl");
+                if ((down & 1) != 0) names.Add("alt");
+                if ((down & 4) != 0) names.Add("shift");
+                if ((down & 8) != 0) names.Add("win");
+                foreach (KeyValuePair<string, int> own in ownKeys) if (Native.Down(own.Value)) names.Add(own.Key);
+                string now = string.Join("+", names);
+                if (now == lit) continue;
+                lit = now;
+                Post(delegate { Send(new Dictionary<string, object> { { "type", "pressed" }, { "keys", names } }); });
+            }
+        }
+
+        void Talk(string what) { Talk(what, clock.ElapsedMilliseconds); }
+
+        void Talk(string what, long at)
         {
             if (what == "down")
             {
@@ -737,9 +790,9 @@ namespace Chaser.Overlay
                 if (!Visible) Reveal(false);
                 IntPtr front = Native.GetForegroundWindow();
                 if (front != Handle) Send(FrontWindow(front));
-                held.Start();
+                if (holdMods == 0) held.Start();
             }
-            Send(new Dictionary<string, object> { { "type", "talk" }, { "what", what }, { "at", clock.ElapsedMilliseconds } });  // the page may be busy, so it goes by when you pressed
+            Send(new Dictionary<string, object> { { "type", "talk" }, { "what", what }, { "at", at } });  // the page may be busy, so it goes by when you pressed
         }
 
         /// <summary>Esc cancels while you're talking, in whatever app you're in. The rest of the time it's nobody's but that app's.</summary>
@@ -975,12 +1028,24 @@ namespace Chaser.Overlay
                 if (part == "CTRL") mods |= 2;
                 else if (part == "ALT") mods |= 1;
                 else if (part == "SHIFT") mods |= 4;
+                else if (part == "WIN") mods |= 8;
                 else if (NamedKeys.ContainsKey(part)) key = NamedKeys[part];
                 else if (part.Length == 1 && (char.IsDigit(part[0]) || (part[0] >= 'A' && part[0] <= 'Z'))) key = part[0];
                 else if (part.Length > 1 && part[0] == 'F') { int n; if (int.TryParse(part.Substring(1), out n) && n > 0 && n < 12) key = (uint)(0x6F + n); }
             }
-            return key != 0 && (mods & 3) == 3;
+            return key != 0 && (mods & 0xB) == 3;
         }
+
+        /// <summary>Keys to hold with no letter among them: the Windows key with one or two of Ctrl, Alt and Shift.</summary>
+        static bool HoldOnly(string chord, out uint mods)
+        {
+            uint key;
+            Parse(chord, out mods, out key);
+            mods &= 0xF;
+            return key == 0 && (mods & 8) != 0 && mods != 8 && mods != 0xF;
+        }
+
+        volatile Dictionary<string, int> ownKeys = new Dictionary<string, int>();  // the ordinary keys in Chaser's own shortcuts, and no others
 
         string ChordOf(string name) { foreach (HotKey k in keys) if (k.Name == name) return k.Chord; return "the summon keys"; }
 
@@ -989,6 +1054,8 @@ namespace Chaser.Overlay
         {
             foreach (HotKey old in keys) if (old.Held) Native.UnregisterHotKey(Handle, old.Id);
             keys.Clear();
+            holdMods = 0;
+            var own = new Dictionary<string, int>();
             int id = HotSummon;
             foreach (string name in new[] { "summon", "stop", "stop_fallback", "talk" })
             {
@@ -996,9 +1063,12 @@ namespace Chaser.Overlay
                 uint mods, key;
                 var row = new HotKey { Id = id++, Name = name, Chord = chord };
                 row.Held = chord.Length > 0 && Parse(chord, out mods, out key) && Native.RegisterHotKey(Handle, row.Id, mods, key);
+                if (Parse(chord, out mods, out key)) own[chord.Substring(chord.LastIndexOf('+') + 1).ToLowerInvariant()] = (int)key;
+                if (name == "talk" && !row.Held && HoldOnly(chord, out mods)) { holdMods = talkMods = mods; keys.Add(new HotKey { Id = 0, Name = name, Chord = chord, Held = true }); continue; }
                 if (name == "talk" && row.Held) { Parse(chord, out mods, out key); talkKey = (int)key; talkMods = mods; }
                 keys.Add(row);
             }
+            ownKeys = own;
         }
 
         Dictionary<string, object> KeyRows()
@@ -1053,6 +1123,8 @@ namespace Chaser.Overlay
                 case "start": Reach(true); break;
                 case "keys": RereadKeys(); break;
                 case "talking": HoldEscape(Json.Flag(message, "on", false)); break;
+                case "ears": if (Json.Flag(message, "warm", false)) ears.Warm(); else if (Json.Flag(message, "on", false)) ears.Start(); else ears.Stop(); break;
+                case "lights": watchingKeys = Json.Flag(message, "on", false); break;
             }
         }
 
@@ -1116,6 +1188,7 @@ namespace Chaser.Overlay
             watch.Stop();
             held.Stop();
             HoldEscape(false);
+            ears.Stop();
             foreach (HotKey k in keys) if (k.Held) Native.UnregisterHotKey(Handle, k.Id);
             if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook);
             tray.Visible = false;

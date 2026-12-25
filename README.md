@@ -6,7 +6,7 @@
 
 ## Get it for Windows
 
-Download `Chaser-Setup` from [Releases](https://github.com/chasedndt/Chaser-Agent/releases) and open it. It's free, needs no account and no administrator, and installs for you only. Choose how it thinks, then hold `Ctrl+Alt+Shift+Space` and talk. There's a zip too, if you'd rather not install anything.
+Download `Chaser-Setup` from [Releases](https://github.com/chasedndt/Chaser-Agent/releases) and open it. It's free, needs no account and no administrator, and installs for you only. Paste a [ChaseOS Cloud](https://chaseos.ai/account) key, then hold `Ctrl` and the `Windows` key and talk. [Using Chaser](docs/USING-CHASER.md) shows you round. There's a zip too, if you'd rather not install anything.
 
 Windows may say it doesn't recognise a new download. Check that the publisher shown is John Idowu, or compare the file with `SHA256SUMS.txt`. Windows 10 or 11, 64-bit.
 
@@ -63,7 +63,7 @@ WhatsApp and Microsoft Teams are next; both need a hosted relay, because their o
 
 `chaser overlay` opens Chaser as a full app, or as a small window over whatever you're doing: a panel, a bar, a head in a box or a tab at the side.
 - **You can see it listening and working** at any size: bars that move with your voice, and a light that runs round its frame.
-- **Hold `Ctrl+Alt+Shift+Space` and talk,** in any app. You see the words before they're sent, and Chaser can answer aloud. Your voice can start work, but never approve an action.
+- **Hold `Ctrl` and the `Windows` key and talk,** in any app, or choose your own keys. The words appear as you say them, and Chaser can answer aloud. Your voice can start work, but never approve an action.
 - **It works in web pages** in a browser window of its own, so your mouse and tabs stay yours. It asks before a site that's new to the task, and every time before it sends, buys, posts or deletes. It never types a password or a card number.
 - **You can see its memory.** Chaser suggests, you keep, change or delete, and each task shows which memories it used and why.
 - **Everything is on record:** where it went, what it did, who said yes and what was refused, in one list you can search and check.

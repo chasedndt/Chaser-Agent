@@ -116,6 +116,17 @@ def test_two_shortcuts_cannot_share_keys() -> None:
     assert [row["name"] for row in rows] == ["stop", "stop_fallback", "take_over", "summon", "talk"] and rows[0]["keys"] == ["Ctrl", "Alt", "Pause"]
 
 
+def test_talking_can_use_keys_you_only_hold() -> None:
+    chosen = dict(chaser_home.DEFAULT_SHORTCUTS)
+    assert chosen["talk"] == "Ctrl+Win" and shortcuts.probe("Ctrl+Win") in {"free", "unknown"}
+    assert shortcuts.check_choice("talk", "win + control", chosen) == "Ctrl+Win" and shortcuts.check_choice("talk", "Ctrl+Alt+Shift+Space", {"talk": "Ctrl+Alt+Shift+Space"}) == "Ctrl+Alt+Shift+Space"
+    for chord in ("Ctrl+Alt", "Win", "Ctrl+Shift", "Ctrl+Alt+Shift+Win", "Ctrl+Ctrl+Win"):  # typing, Start, another language, Office
+        with pytest.raises(ValueError):
+            shortcuts.check_choice("talk", chord, chosen)
+    with pytest.raises(ValueError, match="Only talking"):
+        shortcuts.check_choice("stop", "Alt+Win", chosen)
+
+
 # --- Pre-flight checks --------------------------------------------------------
 
 def test_checks_say_what_is_missing_and_never_show_a_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

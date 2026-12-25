@@ -141,7 +141,7 @@
   }
 
   // What Chaser is doing, on its picture at every size. Small and with nothing on, it keeps still.
-  const DOING = { opening: 'is about to listen', listening: 'is listening', reading: 'is working out what you said', shown: 'heard you', working: 'is working', needs: 'needs you', blocked: 'is stuck', done: 'is done' };
+  const DOING = { opening: 'is about to listen', listening: 'is listening', reading: 'is working out what you said', shown: 'heard you', speaking: 'is talking', working: 'is working', needs: 'needs you', blocked: 'is stuck', done: 'is done' };
   const DONE_MS = 20000;  // long enough to notice that it finished, then it rests
   function mark() {
     // Something waiting for you comes before a task that's over, and small, before one that's running: there are no words there to say so.
@@ -353,6 +353,8 @@
       else if (message.type === 'keys' && hud) hud.reloadSettings();
       else if (message.type === 'stopped' && hud) hud.refresh();
       else if (message.type === 'talk') window.chaserVoice.talk(message.what, message.at);
+      else if (message.type === 'words') window.chaserVoice.live(message.sure, message.maybe);
+      else if (message.type === 'pressed' && hud) hud.pressed(message.keys);
     });
   }
 
@@ -395,6 +397,9 @@
     changed() { poll().catch(() => {}); drawEarlier(); },
     // The window holds Esc for itself only while you're talking.
     talking: (on) => post({ type: 'talking', on }),
+    // Words as you say them come from Windows, through the window. An ordinary browser shows them when you let go.
+    ears: (on, warm) => post({ type: 'ears', on, warm: Boolean(warm) }),
+    lights: (on) => post({ type: 'lights', on }),
     keysChanged: () => post({ type: 'keys' }),
     // What the bar says when Chaser itself has nothing on but another agent is stuck.
     idle() {

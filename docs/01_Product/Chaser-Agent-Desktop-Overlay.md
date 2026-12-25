@@ -30,8 +30,10 @@ Chaser runs by itself. ChaseOS adds shared governance, more tools and work acros
   window that others can cover.
 - **Reports back quietly.** One notice when something needs you, and one when a task ends while the window is hidden or
   small. The notice doesn't say what it's about unless you've allowed the window in screen shares.
-- **You can see what it's doing at its smallest.** Listening, the frame lights up and five bars move with your own voice.
-  Working something out or working, a light runs round the frame. Amber breathes when it needs you, and red means it's stuck.
+- **You can see what it's doing at its smallest.** A ring runs round the whole shape and moves in its own way for each state, so it
+  reads without the colour. Listening, it swells with your own voice, with five bars under it. Understanding, two lights chase
+  each other. Working, one light goes round. Needing you, it knocks in amber. Out of contact, it breaks and turns back and forth,
+  looking. Finished, it closes once and rests.
 - **Words appear only when there are some.** When it has heard you, a small shape opens to the bar, shows what it heard, then
   goes back.
 - **Where you left it.** Drag it to any corner of any screen. It keeps its corner, and its size follows each screen's scaling.
@@ -41,7 +43,7 @@ Chaser runs by itself. ChaseOS adds shared governance, more tools and work acros
 | Keys, in any app | What they do |
 |---|---|
 | `Ctrl+Alt+Shift+C` | Open ready to type. Again puts it away and returns you to your window |
-| `Ctrl+Alt+Shift+Space` | Hold and talk. Tap twice to keep listening. `Esc` cancels |
+| `Ctrl` + `Windows` | Hold and talk. The words show as you say them. Tap twice to keep listening, once more to finish. `Esc` cancels. Setup asks which keys you want |
 | `Ctrl+Alt+Pause`, or `Ctrl+Alt+Shift+S` | Stop everything Chaser is doing |
 
 All can be changed in Settings.

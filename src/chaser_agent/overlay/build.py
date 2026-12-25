@@ -97,7 +97,8 @@ def build(target: Path, *, webview2: Path | None = None, picture: Path = PICTURE
             shutil.copy2(source, work / name)
         command = [str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/warn:4", f"/out:{work / EXE}",
                    f"/win32manifest:{NATIVE / 'app.manifest'}", *(f"/reference:{name}" for name in REFERENCES),
-                   *(f"/reference:{work / name}" for name in MANAGED), str(NATIVE / "ChaserOverlay.cs")]
+                   *(f"/reference:{work / name}" for name in MANAGED), f"/reference:{csc.parent / 'WPF' / 'System.Speech.dll'}",
+                   str(NATIVE / "ChaserKeys.cs"), str(NATIVE / "ChaserOverlay.cs")]
         _run(command)
         if picture.is_file():  # the first build draws the icon the second one carries
             _run([*command[:-1], f"/win32icon:{icon(work, work / EXE, picture)}", command[-1]])

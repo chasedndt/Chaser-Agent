@@ -18,7 +18,7 @@
 
   // --- Theme, text size and motion. ---
 
-  let look = read(LOOK_KEY, { theme: 'grove', size: 'normal', motion: 'on' });
+  let look = read(LOOK_KEY, { theme: 'auto', size: 'normal', motion: 'on' });
 
   function paint() {
     const wanted = look.theme === 'auto' ? (NIGHT.matches ? 'grove-night' : 'grove') : look.theme;

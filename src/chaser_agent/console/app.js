@@ -779,6 +779,9 @@
 
   function closeSettings() {
     capturing = null;
+    voice.practise(null);
+    voice.deaf(false);
+    overlay.lights(false);
     if ($('settings').hidden) return;
     $('settings').hidden = true;
     page();
@@ -793,6 +796,9 @@
   }
 
   function renderSettings() {
+    voice.practise(null);
+    voice.deaf(Boolean(capturing));
+    overlay.lights(settingsTab === 'shortcuts');
     const tabs = guiding ? GUIDE : TABS;
     $('settings-tabs').replaceChildren(...tabs.map(([id, label, picture]) => {
       const node = button(id === settingsTab ? 'on' : '', label, () => { settingsTab = id; capturing = null; removeArmed = false; renderSettings(); }, '', picture);
@@ -800,6 +806,7 @@
       node.setAttribute('aria-selected', String(id === settingsTab));
       return node;
     }));
+    $('settings-tabs').querySelector('.on').scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const body = $('settings-body');
     body.replaceChildren();
     if (!setup) { body.append(el('p', 'hint', 'Loading…')); return; }
@@ -825,11 +832,12 @@
   // What Chaser thinks with. The list is the service's own; a key goes in, is checked with its provider, and never comes back.
   let thinking = null;
   let choosing = '';  // the provider whose row is open
+  let otherWays = false;  // whether the other providers are unfolded
   let models = null;  // its models, once it has answered and wants one named
 
   function keyTab(body) {
-    body.append(el('p', 'big', 'What should Chaser think with?'),
-      el('p', 'hint', 'Chaser brings no AI of its own. Use one you already have, one that runs on this computer, or ChaseOS Cloud. You can change it any time.'));
+    body.append(el('p', 'big', 'Power Chaser with ChaseOS Cloud'),
+      el('p', 'hint', 'Chaser lives on this computer. ChaseOS Cloud does its thinking: it reads what you asked, plans the steps and writes the answer. One key turns it on, and what Chaser uses comes off your ChaseOS credits.'));
     const now = el('div');
     const list = el('div', 'thinkers');
     body.append(now, list, el('p', 'hint small', 'Keys are encrypted for your Windows account and never shown again.'));
@@ -837,12 +845,17 @@
       const chosen = thinking.providers.find((row) => row.id === thinking.chosen);
       now.replaceChildren(chosen ? dot('ok', `Thinking with ${chosen.label}${thinking.model ? `, ${thinking.model}` : ''}`)
         : setup.key.in_use ? dot('ok', `Thinking with ChaseOS Cloud. ${KEY_SOURCE[setup.key.source] || ''}`) : dot('info', 'Nothing chosen yet.'));
-      list.replaceChildren(...['Recommended', 'Bring your own key', 'On this computer', 'Advanced'].flatMap((name) => {
-        const rows = thinking.providers.filter((row) => row.group === name);
-        return rows.length ? [el('h3', 'rail-title', name), ...rows.map((row) => thinkerRow(row, draw))] : [];
-      }));
+      const others = el('details', 'other-ways');
+      others.open = otherWays || Boolean(chosen && chosen.id !== 'chaseos-cloud');
+      others.addEventListener('toggle', () => { otherWays = others.open; });
+      others.append(el('summary', '', 'Other ways to power Chaser'), el('p', 'hint', 'A key you already have, such as OpenAI or Google Gemini, or a model running on this computer.'),
+        ...['Bring your own key', 'On this computer', 'Advanced'].flatMap((name) => {
+          const rows = thinking.providers.filter((row) => row.group === name);
+          return rows.length ? [el('h3', 'rail-title', name), ...rows.map((row) => thinkerRow(row, draw))] : [];
+        }));
+      list.replaceChildren(...thinking.providers.filter((row) => row.group === 'Recommended').map((row) => thinkerRow(row, draw)), others);
     };
-    const load = (how = '') => api(`/v1/agent/setup/thinking${how}`).then((value) => { thinking = value; if (settingsTab === 'key' && !choosing) draw(); });
+    const load = (how = '') => api(`/v1/agent/setup/thinking${how}`).then((value) => { const first = !thinking; thinking = value; if (first && !value.chosen && !setup.key.in_use) choosing = 'chaseos-cloud'; if (settingsTab === 'key' && (first || !choosing)) draw(); });
     if (thinking) draw(); else now.append(el('p', 'hint', 'Getting the list…'));
     // The list first, so you can choose straight away. Then what's already on this computer, which takes a moment.
     (thinking ? Promise.resolve() : load('?quick=1')).then(() => load()).catch((error) => { now.replaceChildren(el('p', 'result fail', error.message)); });
@@ -988,21 +1001,35 @@
   function lookTab(body) {
     const now = look.get();
     const pickTheme = (id) => { look.set({ theme: id }); renderSettings(); };
-    const box = el('div', 'themes');
-    box.setAttribute('role', 'radiogroup');
-    box.setAttribute('aria-label', 'Theme');
-    for (const [id, name, , canvas, frame, first, second] of look.THEMES) {
-      const node = button('theme', '', () => pickTheme(id));
-      node.setAttribute('role', 'radio');
-      node.setAttribute('aria-checked', String(now.theme === id));
-      const picture = el('span');
-      for (const [key, value] of Object.entries({ canvas, frame, first, second })) picture.style.setProperty(`--${key}`, value);
-      picture.append(...Array.from({ length: 5 }, () => el('i')));
-      node.append(picture, el('b', '', name));
-      box.append(node);
-    }
-    body.append(el('p', 'big', 'How should Chaser look?'), box,
-      item('Follow Windows', 'Grove by day, and Grove at night when Windows is dark.', toggle(now.theme === 'auto', 'Follow Windows', (on) => pickTheme(on ? 'auto' : 'grove'))),
+    const dark = document.documentElement.dataset.ground === 'dark';
+    const worn = document.documentElement.dataset.theme;
+    // Changing between light and dark keeps the colour family you're wearing.
+    const PAIRS = [['grove', 'grove-night'], ['clay', 'ember'], ['iris', 'orchid'], ['grove', 'lime']];
+    const mode = (value) => {
+      if (value === 'auto') { pickTheme('auto'); return; }
+      const to = value === 'dark' ? 1 : 0;
+      if (now.theme !== 'auto' && dark === Boolean(to)) return;
+      pickTheme(dark === Boolean(to) ? worn : (PAIRS.find((pair) => pair[1 - to] === worn) || PAIRS[0])[to]);
+    };
+    const themes = (wantDark) => {
+      const box = el('div', 'themes');
+      box.setAttribute('role', 'radiogroup');
+      box.setAttribute('aria-label', wantDark ? 'Dark themes' : 'Light themes');
+      for (const [id, name, , canvas, frame, first, second] of look.THEMES.filter((theme) => theme[2] === wantDark)) {
+        const node = button('theme', '', () => pickTheme(id));
+        node.setAttribute('role', 'radio');
+        node.setAttribute('aria-checked', String(worn === id));
+        const picture = el('span');
+        for (const [key, value] of Object.entries({ canvas, frame, first, second })) picture.style.setProperty(`--${key}`, value);
+        picture.append(...Array.from({ length: 5 }, () => el('i')));
+        node.append(picture, el('b', '', name));
+        box.append(node);
+      }
+      return box;
+    };
+    body.append(el('p', 'big', 'How should Chaser look?'),
+      item('Light or dark', 'Match Windows changes with your computer.', oneOf([['light', 'Light'], ['dark', 'Dark'], ['auto', 'Match Windows']], now.theme === 'auto' ? 'auto' : dark ? 'dark' : 'light', 'Light or dark', mode)),
+      el('h3', 'rail-title', 'Light'), themes(false), el('h3', 'rail-title', 'Dark'), themes(true),
       item('Text size', '', oneOf([['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], now.size, 'Text size', (size) => { look.set({ size }); renderSettings(); })),
       item('Chaser moves', 'It shows what it\'s doing: thinking, looking, asking, finished. Off keeps it still.', toggle(now.motion !== 'off', 'Chaser moves', (on) => { look.set({ motion: on ? 'on' : 'off' }); renderSettings(); })),
       ...(overlay.hosted ? [item('When it\'s small', 'A head in a box you can put anywhere, or a tab on the side of the screen. Dragging it to the edge or away from it does the same.', oneOf([['icon', 'In a box'], ['side', 'At the side']], overlay.shape(), 'When it\'s small', (value) => { overlay.useShape(value); renderSettings(); }))] : []),
@@ -1017,19 +1044,138 @@
     else if (event.code === 'Space') key = 'Space';
     else if (NAMED_KEYS[event.key] || event.code === 'Pause') key = NAMED_KEYS[event.key] || 'Pause';
     if (!key) return null;
-    return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', key].filter(Boolean).join('+');
+    return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Win', key].filter(Boolean).join('+');
+  }
+
+  // --- The keys, drawn as keys. They light while you hold the real ones. ---
+
+  const KEY_NAMES = { Control: 'ctrl', Alt: 'alt', Shift: 'shift', Meta: 'win' };
+  let down = [];  // the keys held now
+  let most = [];  // the most held at once, while choosing new ones
+  function keycap(name) {
+    const node = el('kbd', 'key');
+    node.dataset.key = name.toLowerCase();
+    if (name === 'Win') {
+      const mark = el('i', 'win-mark');
+      for (let pane = 0; pane < 4; pane += 1) mark.append(el('i'));
+      node.append(mark, el('span', 'unseen', 'Windows key'));
+    } else node.append(el('span', '', name));
+    return node;
+  }
+  function keycaps(names) {
+    const group = el('span', 'keycaps');
+    names.forEach((name, place) => { if (place) group.append(el('span', 'plus', '+')); group.append(keycap(name)); });
+    return group;
+  }
+  // A set of keys lights only for its own keys, so holding Ctrl and Windows doesn't light every Ctrl on the page.
+  function light() {
+    for (const group of document.querySelectorAll('.keycaps')) {
+      const keys = [...group.querySelectorAll('.key')];
+      const own = new Set(keys.map((key) => key.dataset.key));
+      const mine = down.length > 0 && down.every((name) => own.has(name));
+      for (const key of keys) key.classList.toggle('lit', mine && down.includes(key.dataset.key));
+      group.classList.toggle('all', mine && down.length === own.size);
+    }
+  }
+  function pressed(names) {
+    down = names;
+    if (capturing) {
+      if (names.length > most.length) { most = names; const shown = document.querySelector('.choosing'); if (shown) shown.replaceChildren(keycaps(names.map((name) => ({ ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', win: 'Win' })[name] || name))); }
+      const chosen = most;
+      if (!names.length && chosen.length > 1 && capturing === 'talk') saveShortcut('talk', chosen.join('+'));  // let go with no letter: these are keys to hold
+      if (!names.length) most = [];
+    }
+    light();
+  }
+  // Chaser's window says which keys are down. In an ordinary browser the page only knows while it's in front.
+  function byPage(event) {
+    if (overlay.hosted || $('settings').hidden || settingsTab !== 'shortcuts') return;
+    const name = KEY_NAMES[event.key] || (event.code === 'Space' ? 'space' : (NAMED_KEYS[event.key] || event.key).toLowerCase());
+    if (event.repeat) return;
+    pressed(event.type === 'keydown' ? [...new Set([...down, name])] : down.filter((other) => other !== name));
+  }
+  window.addEventListener('keydown', byPage, true);
+  window.addEventListener('keyup', byPage, true);
+  window.addEventListener('blur', () => { if (!overlay.hosted && down.length) pressed([]); });
+
+  // Hold the keys and see what happens, before it matters. The picture is the one Chaser wears when it's small.
+  const PRACTICE = {
+    off: ['dormant', 'Hold the keys, say something, then let go. This is practice, so nothing is sent.'],
+    opening: ['tracking', 'One moment…'],
+    listening: ['tracking', 'Listening. Let go when you\'re done.'],
+    reading: ['compiling', 'Working out what you said, on this computer.'],
+    fail: ['uncertain', ''],
+    heard: ['approved', 'That\'s what Chaser heard. Outside practice, it would start on it.'],
+  };
+  function practiceBox() {
+    const box = el('div', 'practice');
+    const board = el('div', 'board');
+    const picture = el('span', 'face demo');
+    const image = el('img');
+    image.alt = '';
+    const ring = el('span', 'signal');
+    for (let i = 0; i < 5; i += 1) ring.append(el('i'));
+    const pictureStage = el('span', 'stage');
+    pictureStage.append(image);
+    picture.append(pictureStage, ring);
+    picture.setAttribute('aria-hidden', 'true');
+    const talk = setup.shortcuts.find((item) => item.name === 'talk');
+    const choosingNow = capturing === 'talk';
+    const caps = choosingNow ? el('div', 'choosing') : keycaps(talk && talk.keys.length ? talk.keys : talkKeys().split('+'));
+    if (choosingNow) caps.append(el('span', '', 'Hold the keys you want'));
+    const words = el('p', 'live-words');
+    const heard = el('p', 'heard');
+    words.setAttribute('aria-hidden', 'true');
+    const over = el('div', 'over');
+    over.append(caps, words, heard);
+    board.append(picture, over);
+    const said = el('p', 'practice-line');
+    said.setAttribute('role', 'status');
+    const mic = button('control', 'Or hold this', undefined, '', 'mic');
+    mic.addEventListener('pointerdown', voice.mic);
+    const line = el('div', 'practice-foot');
+    line.append(said, mic);
+    const twice = el('p', 'hint small', 'Tap them twice and you can let go: Chaser keeps listening until you press them once more. Esc cancels.');
+    box.append(board, line, twice);
+    let kept = false;  // what was heard stays up when the microphone shuts
+    const tell = (name, text) => {
+      if (name === 'off' && kept) return;
+      kept = name === 'heard' || name === 'fail';
+      const [face, note] = PRACTICE[name] || PRACTICE.off;
+      image.src = `/assets/motion/${face}.png`;
+      heard.textContent = name === 'heard' ? text : '';
+      board.dataset.now = name;
+      said.textContent = choosingNow ? 'Hold them together, then let go to keep them. Esc keeps the ones you have.' : name === 'fail' ? text : name === 'listening' && voice.locked() ? 'Hands free. Press the keys once when you\'re done.' : note;
+    };
+    tell('off');
+    voice.practise(tell);
+    return box;
+  }
+
+  // Ctrl and the Windows key are only where it starts.
+  function talkChoice() {
+    const now = talkKeys();
+    const ready = [['Ctrl+Win', 'Ctrl + Windows'], ['Alt+Win', 'Alt + Windows'], ['Ctrl+Alt+Shift+Space', 'Ctrl + Alt + Shift + Space']];
+    const own = !ready.some(([chord]) => chord === now);
+    const box = el('div', 'talk-choice');
+    const choosingNow = capturing === 'talk';
+    box.append(el('p', 'big', 'Which keys do you want to hold?'),
+      oneOf([...ready, ['own', own && !choosingNow ? 'My own keys' : 'Choose my own']], own || choosingNow ? 'own' : now, 'The keys you hold to talk', (value) => {
+        if (value === 'own') { most = []; capturing = 'talk'; renderSettings(); $('settings-body').scrollTop = 0; } else saveShortcut('talk', value);
+      }));
+    return box;
   }
 
   function shortcutsTab(body) {
-    body.append(el('p', 'big', 'Keys that work in every app'), el('p', 'hint', 'Press the keys shown to change them, then press the new combination.'));
+    body.append(el('p', 'big', 'Hold the keys and talk'), practiceBox(), talkChoice(), el('p', 'big', 'Chaser\'s other keys'), el('p', 'hint', 'They work in every app. Press the keys shown to change them, then press the new ones.'));
     const list = el('div', 'keys');
     const order = ['summon', 'talk', 'stop', 'stop_fallback', 'take_over'];
-    for (const item of [...setup.shortcuts].sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))) {
+    for (const item of setup.shortcuts.filter((row) => row.name !== 'talk').sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))) {
       const line = el('div', 'key-row');
       const caps = button(`caps${capturing === item.name ? ' listening' : ''}`, undefined, () => { capturing = capturing === item.name ? null : item.name; renderSettings(); });
       caps.setAttribute('aria-label', `Change ${item.title}`);
       if (capturing === item.name) caps.append(el('span', '', 'Press the new keys… (Esc to cancel)'));
-      else for (const cap of item.keys.length ? item.keys : [item.chord]) caps.append(el('kbd', '', cap));
+      else caps.append(keycaps(item.keys.length ? item.keys : [item.chord]));
       const [state, words] = SHORTCUT_STATE[item.state] || SHORTCUT_STATE.unknown;
       line.append(el('span', 'key-title', item.title), caps, dot(state, item.problem || words));
       list.append(line);
@@ -1042,6 +1188,7 @@
 
   async function saveShortcut(name, chord) {
     capturing = null;
+    most = [];
     try {
       setup = await api('/v1/agent/setup/shortcuts', { name, chord });
       overlay.keysChanged();
@@ -1201,6 +1348,7 @@
       sound: (path, body) => ask(path, body).then((response) => response.blob()),
       top: (line) => { over = line; drawTop(); setMotion(lastMotion || 'dormant'); },
       talking: overlay.talking,
+      ears: overlay.ears,
       peek: overlay.peek,
       small: overlay.small,
       asking: () => (shownSession && shownSession.pending ? shownSession.pending.kind || 'approval' : ''),
@@ -1208,6 +1356,7 @@
     overlay.begin({
       api, select, setOpen, openFile, statusText: STATUS_TEXT,
       current: () => current,
+      pressed,
       refresh: () => refreshSession().catch(report),
       reloadSettings: () => { if (!$('settings').hidden) loadSetup().then(renderSettings).catch(report); },
     });
