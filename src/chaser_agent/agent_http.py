@@ -116,6 +116,15 @@ def handle_get(handler: Any) -> None:
     if parts.path == "/v1/agent/schedules":
         handler._reply(200, _schedules(runtime))
         return
+    if parts.path == "/v1/agent/checkpoints":
+        query = parse_qs(parts.query)
+        st = (query.get("status") or [None])[0]
+        wf = (query.get("workflow_id") or [None])[0]
+        try:
+            handler._reply(200, {"checkpoints": runtime.list_checkpoints(status=st, workflow_id=wf)})
+        except ValueError as exc:
+            handler._error(400, "invalid_input", str(exc))
+        return
     if parts.path == "/v1/agent/reasoner/next":
         bridge = runtime.reasoners.get("bridge")
         request = bridge.next_request() if isinstance(bridge, BridgeReasoner) else None
@@ -168,7 +177,7 @@ def _schedules(runtime: AgentRuntime) -> dict[str, Any]:
 
 def is_agent_post(path: str) -> bool:
     route = urlsplit(path).path
-    return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply", SCHEDULE_RUN, DISMISS} or route in setup_http.POSTS or route in panel_http.POSTS or bool(SESSION_ROUTE.fullmatch(route))
+    return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply", "/v1/agent/checkpoints/recheck", "/v1/agent/bench", SCHEDULE_RUN, DISMISS} or route in setup_http.POSTS or route in panel_http.POSTS or bool(SESSION_ROUTE.fullmatch(route))
 
 
 def _text(request: dict[str, Any], name: str, *, required: bool = True) -> str | None:
@@ -243,6 +252,15 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
                 return
             handler._reply(202, row)
             return
+        if route == "/v1/agent/checkpoints/recheck":
+            resumed = runtime.recheck_checkpoints()
+            handler._reply(200, {"resumable": resumed, "resumable_count": len(resumed)})
+            return
+        if route == "/v1/agent/bench":
+            from chaser_agent.evals.adversarial_bench import run_default_comparison
+
+            handler._reply(200, run_default_comparison())
+            return
         if route == "/v1/agent/reasoner/reply":
             bridge = runtime.reasoners.get("bridge")
             accepted = isinstance(bridge, BridgeReasoner) and bridge.reply(
@@ -270,6 +288,10 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
                                                remember=request.get("remember") is True))
         elif section == "cancel":
             handler._reply(202, runtime.cancel(session_id))
+        elif section == "compact":
+            max_chars = int(request.get("max_chars") or 24_000)
+            keep_recent = int(request.get("keep_recent") if request.get("keep_recent") is not None else 6)
+            handler._reply(200, runtime.compact_session(session_id, max_chars=max_chars, keep_recent=keep_recent))
         else:
             handler._error(404, "not_found", "Route not found")
     except NotFound:
