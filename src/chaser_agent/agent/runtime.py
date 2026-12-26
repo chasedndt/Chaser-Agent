@@ -562,6 +562,54 @@ class AgentRuntime:
         text = _read_text(path)
         return {"call_id": call_id, "total_chars": len(text), "text": text[:limit]}
 
+    def compact_session(self, session_id: str, *, max_chars: int = 24_000, keep_recent: int = 6) -> dict[str, Any]:
+        """Deterministically compact a session's transcript while keeping directives, hashes and receipts."""
+        from chaser_agent.agent.compaction import ContextCompactor
+
+        with self._lock:
+            session = self._get(session_id)
+            events = [{"role": "goal", "text": session["goal"]}, *list(session["transcript"])]
+            compactor = ContextCompactor(max_chars=max_chars, keep_recent=keep_recent)
+            snap = compactor.prepare_snapshot(events)
+            rendered = compactor.render(snap)
+            self._logs[session_id].append(
+                "transcript_compacted",
+                original_chars=snap.original_chars,
+                compacted_chars=snap.compacted_chars,
+                ratio=snap.ratio,
+                preserved_refs_count=len(snap.preserved_refs),
+                keep_recent=keep_recent,
+            )
+            return {
+                "session_id": session_id,
+                "original_chars": snap.original_chars,
+                "compacted_chars": snap.compacted_chars,
+                "ratio": snap.ratio,
+                "preserved_refs": snap.preserved_refs,
+                "summary": snap.summary,
+                "rendered": rendered,
+            }
+
+    @property
+    def checkpoints_path(self) -> Path:
+        return self.data_dir / "checkpoints.sqlite3"
+
+    def list_checkpoints(self, *, status: str | None = None, workflow_id: str | None = None) -> list[dict[str, Any]]:
+        from chaser_agent.agent.checkpoints import CheckpointStore
+
+        if not self.checkpoints_path.is_file():
+            return []
+        with CheckpointStore(self.checkpoints_path) as store:
+            return [cp.to_dict() for cp in store.list_runs(status=status, workflow_id=workflow_id)]
+
+    def recheck_checkpoints(self) -> list[dict[str, Any]]:
+        from chaser_agent.agent.checkpoints import CheckpointStore
+
+        if not self.checkpoints_path.is_file():
+            return []
+        with CheckpointStore(self.checkpoints_path) as store:
+            return [cp.to_dict() for cp in store.recheck_blockers()]
+
     def status(self) -> dict[str, Any]:
         self._refresh_reasoner_status()
         with self._lock:

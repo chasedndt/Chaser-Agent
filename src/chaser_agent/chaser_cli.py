@@ -336,6 +336,26 @@ def cloud_key_step(settings: dict[str, Any]) -> bool:
     return bool(add_key(settings))
 
 
+def _provider_badges(provider: Any, settings: dict[str, Any]) -> str:
+    """Compact status badges for the provider picker (active, recommended, reserve slot, key readiness)."""
+    badges: list[str] = []
+    if provider.id == settings.get("provider"):
+        badges.append("● active")
+    if provider.id == providers.DEFAULT:
+        badges.append("★ recommended")
+    for idx, res in enumerate(settings.get("reserves") or [], 1):
+        if res.get("provider") == provider.id:
+            badges.append(f"⚡ reserve #{idx}")
+            break
+    if provider.id in providers.LOCAL:
+        badges.append("local")
+    elif provider.needs_key:
+        _, source = providers.load_key(provider.id)
+        if source in {"saved", "environment"}:
+            badges.append("✓ key ready")
+    return " · ".join(badges)
+
+
 def choose_model(settings: dict[str, Any], *, interactive: bool = True, only: list[Any] | None = None,
                  title: str = "Choose how Chaser thinks",
                  subtitle: str = "ChaseOS Cloud is built for Chaser, but any provider works and you can change it any time.") -> dict[str, Any]:
@@ -348,7 +368,8 @@ def choose_model(settings: dict[str, Any], *, interactive: bool = True, only: li
     items = []
     for index, provider in enumerate(shown):
         key = "123456789abcdefghijklmnop"[index]
-        hint = ("● current · " if provider.id == settings.get("provider") else "") + provider.blurb
+        badges = _provider_badges(provider, settings)
+        hint = (f"{badges} · " if badges else "") + provider.blurb
         items.append(terminal_ui.Item(key, provider.label, hint, providers.group(provider)))
     intro = [paint(title, "head"), paint(subtitle, "dim")]
     picked = terminal_ui.select("", items, header=intro, paint=paint, interactive=interactive and interactive_terminal(),
@@ -904,7 +925,9 @@ def _status_lines(settings: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
     if settings.get("reserves"):
         count = len(settings["reserves"])
         model += paint(f"  · {count} reserve{'s' if count > 1 else ''}", "dim")
-    rows = [("Chaser", state), ("Model", model), ("Waiting", waits), ("Signs as", signs)]
+    talk_chord = (settings.get("shortcuts") or {}).get("talk") or ""
+    talk_label = shortcuts.label(talk_chord) if talk_chord else "Ctrl + Win"
+    rows = [("Chaser", state), ("Model", model), ("Talk key", paint(talk_label, "teal")), ("Waiting", waits), ("Signs as", signs)]
     return [paint(f"{label:<10}", "dim") + value for label, value in rows], facts
 
 
@@ -1040,6 +1063,8 @@ HELP = (
     ("Set up", (("chaser model", "choose the AI provider and model"), ("chaser model reserve", "up to 4 backups if the main key fails"), ("chaser channels", "Telegram, Discord, Slack, email, Signal, Matrix; owner-only"), ("chaser voice", "speak to Chaser, offline"), ("chaser mcp", "tools from MCP servers, allowlisted; acting tools ask every call"), ("chaser key", "the ChaseOS Cloud key"),
                 ("chaser setup [section]", "every setting from a menu"), ("chaser shortcuts", "the open, stop and take-over keys"),
                 ("chaser doctor [--online] [--fix]", "pre-flight checks; --security for exposure, keys and caps"),
+                ("chaser bench [--json]", "run the 6-case adversarial verification benchmark"),
+                ("chaser checkpoints [list|recheck]", "inspect durable checkpoints and recheck blockers"),
                 ("chaser limits", "spend caps, loop guard, approval timeout"))),
     ("Help", (("chaser help [command]", "this, or one command's options"), ("chaser version", "the installed version"))),
 )
@@ -1071,9 +1096,11 @@ def run_model(args: argparse.Namespace) -> int:
         return run_reserve(args)
     settings = chaser_home.load()
     if args.action == "list":
-        for provider in providers.CATALOGUE:
+        for provider in sorted(providers.CATALOGUE, key=lambda p: providers.GROUPS.index(providers.group(p))):
             mark = paint("●", "ok") if provider.id == settings.get("provider") else " "
-            print(f"  {mark} {provider.id:<14} {provider.label:<36} {paint(provider.blurb, 'dim')}")
+            badges = _provider_badges(provider, settings)
+            badge_text = f" [{badges}]" if badges else ""
+            print(f"  {mark} {provider.id:<14} {provider.label:<34} {paint(provider.blurb + badge_text, 'dim')}")
         return 0
     if args.action == "set":
         if not args.provider:
@@ -1212,6 +1239,62 @@ def run_limits(args: argparse.Namespace) -> int:
     heading("Limits (enforced by the service; 0 = off)")
     for name, value in limits.as_dict().items():
         print(f"  {name:<26} {paint(str(value), 'head' if value else 'warn'):<6}  {paint(words[name], 'dim')}")
+    return 0
+
+
+def run_bench(args: argparse.Namespace) -> int:
+    """`chaser bench`: run the 6-case adversarial verification benchmark."""
+    from chaser_agent.evals.adversarial_bench import run_default_comparison
+
+    report = run_default_comparison()
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return 0 if report["verified_pass_rate"] >= 1.0 else 1
+    heading("Adversarial Verification Benchmark")
+    for base, ver in zip(report["baseline_verdicts"], report["verified_verdicts"]):
+        b_mark = paint("✓", "ok") if base["passed"] else paint("✗", "fail")
+        v_mark = paint("✓", "ok") if ver["passed"] else paint("✗", "fail")
+        print(f"  {ver['case_id']:<34} plain {b_mark}   verified {v_mark}")
+    v_pct = int(round(report["verified_pass_rate"] * 100))
+    b_pct = int(round(report["baseline_pass_rate"] * 100))
+    delta_pct = int(round(report["kill_test_delta"] * 100))
+    print(f"\n  {paint(f'Verified {v_pct}% vs plain baseline {b_pct}% (delta +{delta_pct}%)', 'ok' if v_pct == 100 else 'warn')}")
+    return 0 if report["verified_pass_rate"] >= 1.0 else 1
+
+
+def run_checkpoints(args: argparse.Namespace) -> int:
+    """`chaser checkpoints`: inspect durable workflow checkpoints or recheck blockers."""
+    from chaser_agent.agent.checkpoints import CheckpointStore
+
+    settings = chaser_home.load()
+    db_path = Path(settings["data_dir"]) / "checkpoints.sqlite3"
+    action = getattr(args, "action", None) or "list"
+    if not db_path.is_file():
+        payload = {"checkpoints": [], "resumable": []}
+        if getattr(args, "json", False):
+            print(json.dumps(payload, indent=1, ensure_ascii=False))
+        else:
+            print("No durable checkpoints recorded yet.")
+        return 0
+    with CheckpointStore(db_path) as store:
+        if action == "recheck":
+            resumable = [cp.to_dict() for cp in store.recheck_blockers()]
+            if getattr(args, "json", False):
+                print(json.dumps({"resumable": resumable, "count": len(resumable)}, indent=1, ensure_ascii=False))
+            else:
+                print(f"{paint(MARK['ok'], 'ok')} Rechecked blockers: {len(resumable)} checkpoint(s) ready to resume.")
+            return 0
+        rows = [cp.to_dict() for cp in store.list_runs(status=getattr(args, "status", None))]
+    if getattr(args, "json", False):
+        print(json.dumps({"checkpoints": rows}, indent=1, ensure_ascii=False))
+        return 0
+    heading("Durable Checkpoints")
+    if not rows:
+        print(paint("  None recorded.", "dim"))
+        return 0
+    for row in rows:
+        tone = {"completed": "ok", "resumable": "teal", "blocked": "warn", "failed": "fail"}.get(row["status"], "dim")
+        print(f"  {paint(row['run_id'], 'teal')}  {row['workflow_id']} · {row['stage']}  {paint(row['status'], tone)}")
     return 0
 
 
@@ -1739,6 +1822,14 @@ def build_parser() -> argparse.ArgumentParser:
     proof.add_argument("session", nargs="?", help="A session id or its start; the newest when left out.")
     proof.add_argument("--json", action="store_true")
     proof.set_defaults(func=run_receipt)
+    bench = sub.add_parser("bench", help="Run the 6-case adversarial verification benchmark.")
+    bench.add_argument("--json", action="store_true")
+    bench.set_defaults(func=run_bench)
+    cps = sub.add_parser("checkpoints", help="List durable workflow checkpoints or recheck blockers.")
+    cps.add_argument("action", nargs="?", default="list", choices=["list", "recheck"])
+    cps.add_argument("--status", choices=["running", "blocked", "resumable", "completed", "failed"])
+    cps.add_argument("--json", action="store_true")
+    cps.set_defaults(func=run_checkpoints)
     voice = sub.add_parser("voice", help="Speak to Chaser: transcribed on this computer, confirmed before sending.")
     voice.add_argument("action", nargs="?", default="status", choices=["status", "set"])
     voice.add_argument("folder", nargs="?")

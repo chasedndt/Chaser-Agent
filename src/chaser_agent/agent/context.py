@@ -109,7 +109,11 @@ def render_transcript(
     steps_left: int,
     max_chars: int = MAX_CONTEXT_CHARS,
 ) -> tuple[str, int]:
-    """Newest material first into the budget; returns the text and how many observations were elided."""
+    """Newest material first into the budget; returns the text and how many observations were elided.
+
+    When older observations are elided for budget, extracted SHA-256 digests, file paths
+    and call references are preserved in a compact block so verifiable citations stay intact.
+    """
     footer = (
         f"<reminder>\nCurrent goal from the operator: {goal}\n"
         f"Steps left in this session's budget: {steps_left}. "
@@ -117,13 +121,23 @@ def render_transcript(
     )
     budget = max_chars - len(footer)
     rendered: list[str] = []
+    elided_entries: list[dict[str, Any]] = []
     elided = 0
     for entry in reversed(entries):
         block = _render_entry(entry)
         if entry["role"] == "observation" and len(block) > budget:
             block = _render_entry(entry, elide=True)
             elided += 1
+            elided_entries.append(entry)
         budget -= len(block)
         rendered.append(block)
     rendered.reverse()
+    if elided_entries:
+        from chaser_agent.agent.compaction import _extract_refs
+
+        refs = _extract_refs(list(reversed(elided_entries)))[:40]
+        if refs:
+            ref_block = "<preserved_references>\n" + "\n".join(f"- {r}" for r in refs) + "\n</preserved_references>"
+            if len(ref_block) + 4 <= max(0, budget + 1200):
+                rendered.insert(0, ref_block)
     return "\n\n".join([*rendered, footer]), elided
