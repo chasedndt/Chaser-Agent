@@ -11,25 +11,33 @@
   line alone can be forged. Tokens and passwords are saved encrypted for this Windows account.
 - Photos and image attachments come through as context, saved and hashed into the receipt.
 
+- Each message and reply is kept in a record (delivery.py) until it is dealt with or the app confirms it, so a
+  crash, a restart or a lost connection neither loses one nor acts on it twice.
+
 Replies go back only to the account that asked, which is the person's own door; anything a tool
 would send anywhere else still needs its own approval.
 """
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from chaser_agent import chaser_home, cloud_key
+from chaser_agent.agent.visible import visible_text as visible
 from chaser_agent.attention import asked_for
+from chaser_agent.delivery import Delivery, NotSent, Proof, ServiceDown
 
 PLATFORMS = {
     "telegram": {"label": "Telegram", "env": "TELEGRAM_BOT_TOKEN", "where": "Message @BotFather, send /newbot, copy the token."},
@@ -49,7 +57,8 @@ MAX_IMAGE = 3 * 1024 * 1024
 WAITING = {"awaiting_human", "awaiting_approval"}
 DONE = {"finished", "failed", "cancelled", "budget_stopped", "interrupted"}
 YES, NO = {"yes", "y", "approve", "ok"}, {"no", "n", "reject"}
-LIMIT = 3500  # both platforms cap a message near 4000 characters
+LIMIT = 3500  # most of them cap a message near 4000 characters
+ARGS_SHOWN = 6000  # an approval longer than this can't be read properly in a chat, so it is answered in Chaser itself
 
 
 # --- Tokens and settings ------------------------------------------------------------
@@ -103,8 +112,24 @@ def _request(url: str, *, method: str = "GET", body: dict[str, Any] | None = Non
             return exc.code, json.loads(exc.read().decode("utf-8") or "{}")
         except ValueError:
             return exc.code, {}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, ValueError):
-        return 0, {}
+    except urllib.error.URLError:
+        return 0, {"unsent": True}  # it never got as far as the app
+    except (TimeoutError, ConnectionError, OSError, ValueError):
+        return 0, {}  # it broke off while waiting for the answer, so the app may have acted on it
+
+
+def _taken(label: str, status: int, value: Any, ok: bool) -> None:
+    """Raise unless the app said it has the message."""
+    if ok:
+        return
+    if status == 0:
+        raise NotSent(f"{label} couldn't be reached", unsure=not (isinstance(value, dict) and value.get("unsent")))
+    said = str((value or {}).get("description") or (value or {}).get("error") or (value or {}).get("message") or "") if isinstance(value, dict) else ""
+    raise NotSent(f"{label} answered HTTP {status}{': ' + said[:160] if said else ''}", unsure=status >= 500, refused=status < 500 and status not in {408, 425, 429})
+
+
+def _short(once: str) -> str:
+    return hashlib.sha256((once or os.urandom(16).hex()).encode("utf-8")).hexdigest()[:24]
 
 
 @dataclass
@@ -116,6 +141,8 @@ class Inbound:
     button: str = ""   # Telegram button data, for approvals
     button_id: str = ""
     images: list[dict[str, Any]] = field(default_factory=list)  # {name, media_type, data (base64)}
+    key: str = ""             # the app's own id for this message, so reading it twice is noticed
+    at: float | None = None   # when it was written, by the app's clock
 
 
 def _image(name: str, media_type: str, raw: bytes) -> dict[str, Any] | None:
@@ -160,13 +187,16 @@ class Telegram:
                 query = update["callback_query"]
                 sender = query.get("from") or {}
                 out.append(Inbound(str(sender.get("id")), str((query.get("message") or {}).get("chat", {}).get("id")), name=sender.get("first_name", ""),
-                                   button=query.get("data", ""), button_id=query.get("id", "")))
+                                   button=query.get("data", ""), button_id=query.get("id", ""), key=str(update["update_id"])))
             elif "message" in update and (update["message"].get("text") or update["message"].get("photo")):
                 message = update["message"]
+                if message["chat"].get("type", "private") != "private":
+                    continue  # a group would show answers and approvals to everyone in it
                 sender = message.get("from") or {}
                 images = [i for i in [self._photo(message["photo"][-1])] if i] if message.get("photo") else []
                 text = message.get("text") or message.get("caption") or ("What's in this picture?" if images else "")
-                out.append(Inbound(str(sender.get("id")), str(message["chat"]["id"]), text, sender.get("first_name", ""), images=images))
+                out.append(Inbound(str(sender.get("id")), str(message["chat"]["id"]), text, sender.get("first_name", ""), images=images,
+                                   key=str(update["update_id"]), at=message.get("date")))
         return out
 
     def _photo(self, photo: dict[str, Any]) -> dict[str, Any] | None:
@@ -176,11 +206,14 @@ class Telegram:
             return None
         return _image(Path(path).name, "image/jpeg", _download(self.base.replace("/bot", "/file/bot", 1) + "/" + path))
 
-    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None) -> None:
+    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None, once: str = "") -> Proof:
         body: dict[str, Any] = {"chat_id": chat, "text": text[:LIMIT]}
         if buttons:
             body["reply_markup"] = {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in buttons]]}
-        self.request(f"{self.base}/sendMessage", method="POST", body=body, timeout=20)
+        status, value = self.request(f"{self.base}/sendMessage", method="POST", body=body, timeout=20)
+        _taken(self.label, status, value, status == 200 and bool(value.get("ok")))
+        result = value.get("result") or {}
+        return Proof(str(result.get("message_id") or ""), result.get("date"))
 
     def acknowledge(self, button_id: str, text: str) -> None:
         if button_id:
@@ -191,6 +224,7 @@ class Discord:
     """The bot's direct messages with each allowlisted person, read over REST: no gateway connection, no public address."""
 
     platform, label = "discord", "Discord"
+    limit = 1800
     API = "https://discord.com/api/v10"
 
     def __init__(self, token: str, allow: list[str], request: Callable[..., tuple[int, Any]] = _request, state: dict[str, Any] | None = None) -> None:
@@ -234,16 +268,21 @@ class Discord:
                 images = [i for a in row.get("attachments") or [] if str(a.get("content_type", "")).split(";")[0] in IMAGE_TYPES
                           for i in [_image(a.get("filename", "image"), a["content_type"].split(";")[0], _download(a["url"]))] if i]
                 if after and str(author.get("id")) != self.me and (row.get("content") or images):
-                    out.append(Inbound(str(author.get("id")), channel, row.get("content") or "What's in this picture?", author.get("username", ""), images=images))
+                    out.append(Inbound(str(author.get("id")), channel, row.get("content") or "What's in this picture?", author.get("username", ""), images=images,
+                                       key=str(row["id"]), at=((int(row["id"]) >> 22) + 1420070400000) / 1000))
             if not after and not rows:
                 self.state["after"][channel] = "0"
         time.sleep(wait)
         return out
 
-    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None) -> None:
+    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None, once: str = "") -> Proof:
         if buttons:
             text += "\n\nReply **yes** or **no**."
-        self.request(f"{self.API}/channels/{chat}/messages", method="POST", body={"content": text[:1900]}, headers=self.headers, timeout=20)
+        # Discord drops a repeat that carries the same nonce, so trying again can't post it twice.
+        status, value = self.request(f"{self.API}/channels/{chat}/messages", method="POST", headers=self.headers, timeout=20,
+                                     body={"content": text[:self.limit + 90], "nonce": _short(once), "enforce_nonce": True})
+        _taken(self.label, status, value, status in {200, 201} and bool((value or {}).get("id")))
+        return Proof(str(value["id"]), ((int(value["id"]) >> 22) + 1420070400000) / 1000)
 
     def acknowledge(self, button_id: str, text: str) -> None:
         return None
@@ -302,16 +341,19 @@ class Slack:
                 if oldest and row.get("user") == user and not row.get("bot_id"):
                     images = [i for f in row.get("files") or [] if f.get("mimetype") in IMAGE_TYPES
                               for i in [_image(f.get("name", "image"), f["mimetype"], _download(f["url_private"], self.headers))] if i]
-                    out.append(Inbound(user, channel, row.get("text") or "What's in this picture?", user, images=images))
+                    out.append(Inbound(user, channel, row.get("text") or "What's in this picture?", user, images=images,
+                                       key=f"{channel}:{row['ts']}", at=float(row["ts"])))
             if not oldest and not rows:
                 self.state["oldest"][channel] = f"{time.time():.6f}"
         time.sleep(wait)
         return out
 
-    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None) -> None:
+    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None, once: str = "") -> Proof:
         if buttons:
             text += "\n\nReply *yes* or *no*."
-        self.request(f"{self.API}/chat.postMessage", method="POST", body={"channel": chat, "text": text[:LIMIT]}, headers=self.headers, timeout=20)
+        status, value = self.request(f"{self.API}/chat.postMessage", method="POST", body={"channel": chat, "text": text[:LIMIT]}, headers=self.headers, timeout=20)
+        _taken(self.label, status, value, status == 200 and bool(value.get("ok")))
+        return Proof(str(value.get("ts") or ""), float(value["ts"]) if value.get("ts") else None)
 
     def acknowledge(self, button_id: str, text: str) -> None:
         return None
@@ -352,14 +394,18 @@ class Signal:
                         images.append(image)
             text = message.get("message") or ("What's in this picture?" if images else "")
             if sender and text:
-                out.append(Inbound(sender, sender, text, envelope.get("sourceName", ""), images=images))
+                out.append(Inbound(sender, sender, text, envelope.get("sourceName", ""), images=images,
+                                   key=f"{sender}:{envelope.get('timestamp') or ''}", at=envelope["timestamp"] / 1000 if envelope.get("timestamp") else None))
         time.sleep(wait)
         return out
 
-    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None) -> None:
+    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None, once: str = "") -> Proof:
         if buttons:
             text += "\n\nReply yes or no."
-        self.request(f"{self.base}/v2/send", method="POST", body={"message": text[:LIMIT], "number": self.number, "recipients": [chat]}, timeout=20)
+        status, value = self.request(f"{self.base}/v2/send", method="POST", body={"message": text[:LIMIT], "number": self.number, "recipients": [chat]}, timeout=20)
+        _taken(self.label, status, value, status in {200, 201})
+        stamp = str((value or {}).get("timestamp") or "") if isinstance(value, dict) else ""
+        return Proof(stamp, int(stamp) / 1000 if stamp.isdecimal() else None)
 
     def acknowledge(self, button_id: str, text: str) -> None:
         return None
@@ -407,28 +453,54 @@ class Matrix:
             for event in (room.get("timeline") or {}).get("events") or []:
                 content = event.get("content") or {}
                 if event.get("type") == "m.room.message" and event.get("sender") != self.me and content.get("msgtype") == "m.text":
-                    out.append(Inbound(str(event.get("sender")), room_id, str(content.get("body") or ""), str(event.get("sender"))))
+                    out.append(Inbound(str(event.get("sender")), room_id, str(content.get("body") or ""), str(event.get("sender")),
+                                       key=str(event.get("event_id") or ""), at=event["origin_server_ts"] / 1000 if event.get("origin_server_ts") else None))
         return out
 
-    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None) -> None:
-        import uuid
-
+    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None, once: str = "") -> Proof:
         if buttons:
             text += "\n\nReply yes or no."
-        self.request(f"{self.base}/_matrix/client/v3/rooms/{urllib.parse.quote(chat)}/send/m.room.message/{uuid.uuid4().hex}", method="PUT",
-                     body={"msgtype": "m.text", "body": text[:LIMIT]}, headers=self.headers, timeout=20)
+        # The same transaction id is only ever posted once, so trying again can't repeat it.
+        status, value = self.request(f"{self.base}/_matrix/client/v3/rooms/{urllib.parse.quote(chat)}/send/m.room.message/{_short(once)}", method="PUT",
+                                     body={"msgtype": "m.text", "body": text[:LIMIT]}, headers=self.headers, timeout=20)
+        _taken(self.label, status, value, status == 200 and bool((value or {}).get("event_id")))
+        return Proof(str(value["event_id"]))
 
     def acknowledge(self, button_id: str, text: str) -> None:
         return None
 
 
-def sender_vouched(message: Any, address: str) -> bool:
-    """True when the receiving server recorded a DKIM or SPF pass for the sender's own domain."""
-    domain = address.rsplit("@", 1)[-1].lower()
-    for header in message.get_all("Authentication-Results") or []:
-        text = " ".join(str(header).lower().split())
-        if (f"dkim=pass" in text and (f"header.d={domain}" in text or f"header.i=@{domain}" in text)) or \
-           ("spf=pass" in text and (f"smtp.mailfrom={address.lower()}" in text or f"smtp.mailfrom={domain}" in text)):
+# The name each mail provider signs its own check with. Anyone can write such a line into a mail, so only the
+# reader's own provider counts, and only the line it added itself, which is always the first.
+CHECKED_BY = {"imap.gmail.com": "mx.google.com", "imap.googlemail.com": "mx.google.com", "outlook.office365.com": "", "imap-mail.outlook.com": "",
+              "imap.mail.me.com": "icloud.com", "imap.fastmail.com": "messagingengine.com", "imap.mail.yahoo.com": "mail.yahoo.com"}
+
+
+def sender_vouched(message: Any, address: str, checked_by: str | None = None) -> bool:
+    """True when the reader's own mail provider recorded a DKIM or SPF pass for exactly this sender.
+
+    `checked_by` is the name that provider signs its check with, or "" for one that leaves it out. None: not known, so nobody is vouched for.
+    """
+    found = message.get_all("Authentication-Results") or []
+    if checked_by is None or not found:
+        return False
+    text = " ".join(str(found[0]).lower().split())
+    signed, _, rest = text.partition(";")
+    signed = signed.split(" ")[0]
+    if checked_by:
+        name = checked_by.lower()
+        if not (signed == name or signed.endswith("." + name)):
+            return False
+        text = rest
+    elif "=" not in signed:  # this provider adds no name, so a line with one isn't its own
+        return False
+    address = address.lower()
+    domain = re.escape(address.rsplit("@", 1)[-1])
+    end = r"(?=[\s;,)>]|$)"
+    for part in text.split(";"):
+        if re.search(r"\bdkim=pass\b", part) and re.search(rf"\bheader\.(?:d={domain}|i=@{domain}){end}", part):
+            return True
+        if re.search(r"\bspf=pass\b", part) and re.search(rf"\bsmtp\.mailfrom=(?:{re.escape(address)}|{domain}){end}", part):
             return True
     return False
 
@@ -447,7 +519,8 @@ class Email:
         self.state = state if state is not None else {}
         self.imap_factory = imap_factory or (lambda: imaplib.IMAP4_SSL(config["imap_host"], int(config.get("imap_port") or 993)))
         self.smtp_factory = smtp_factory or (lambda: smtplib.SMTP_SSL(config["smtp_host"], int(config.get("smtp_port") or 465), timeout=30))
-        self.threads = self.state.setdefault("threads", {})
+        self.checked_by = config["auth_server"] if config.get("auth_server") else CHECKED_BY.get(str(config.get("imap_host") or "").lower())
+        self.read: list[bytes] = []
 
     def whoami(self) -> tuple[bool, str]:
         try:
@@ -467,15 +540,17 @@ class Email:
             box = self.imap_factory()
             box.login(self.config["address"], self.password)
             box.select("INBOX")
-            _, found = box.search(None, "UNSEEN")
+            _, found = box.uid("SEARCH", None, "UNSEEN")
             for number in (found[0] or b"").split()[:20]:
-                _, parts = box.fetch(number, "(RFC822)")
+                _, parts = box.uid("FETCH", number, "(BODY.PEEK[])")  # still unread: settle() marks it once it is safely kept
                 message = email.message_from_bytes(parts[0][1])
                 address = email.utils.parseaddr(message.get("From", ""))[1].lower()
                 if address not in self.allow:
                     continue  # left unread for the person; not ours to answer
-                if not sender_vouched(message, address):
-                    out.append(Inbound("unverified:" + address, address, ""))
+                key = str(message.get("Message-ID") or number.decode("ascii", "replace"))
+                self.read.append(number)
+                if not sender_vouched(message, address, self.checked_by):
+                    out.append(Inbound("unverified:" + address, address, "", key=key))
                     continue
                 text, images = "", []
                 for part in message.walk():
@@ -488,14 +563,30 @@ class Email:
                             images.append(image)
                 text = "\n".join(line for line in text.splitlines() if not line.startswith(">")).strip()
                 self.threads[address] = {"subject": message.get("Subject", "Chaser"), "id": message.get("Message-ID", "")}
-                out.append(Inbound(address, address, text or "What's in this picture?", address, images=images))
+                out.append(Inbound(address, address, text or "What's in this picture?", address, images=images, key=key))
             box.logout()
         except Exception as exc:  # a mail hiccup must not stop the loop
             out.append(Inbound("error", "", f"{type(exc).__name__}"))
         time.sleep(wait)
         return [m for m in out if m.user != "error"]
 
-    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None) -> None:
+    @property
+    def threads(self) -> dict[str, Any]:
+        return self.state.setdefault("threads", {})
+
+    def settle(self) -> None:
+        """Mark what was read as read, now that it is kept. If this fails it is read again and recognised."""
+        if not self.read:
+            return
+        box = self.imap_factory()
+        box.login(self.config["address"], self.password)
+        box.select("INBOX")
+        for number in self.read:
+            box.uid("STORE", number, "+FLAGS", "(\\Seen)")
+        box.logout()
+        self.read.clear()
+
+    def send(self, chat: str, text: str, buttons: list[tuple[str, str]] | None = None, once: str = "") -> Proof:
         from email.message import EmailMessage
 
         thread = self.threads.get(chat, {})
@@ -503,14 +594,20 @@ class Email:
         subject = thread.get("subject") or "Chaser"
         message["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
         message["From"], message["To"] = self.config["address"], chat
+        message["Message-ID"] = f"<{_short(once)}@{self.config['address'].rsplit('@', 1)[-1]}>"  # a repeat carries the same id
         if thread.get("id"):
             message["In-Reply-To"] = message["References"] = thread["id"]
         if buttons:
             text += f"\n\nTo decide, reply with yes {buttons[0][1].split(':')[-1][:8]} or no {buttons[0][1].split(':')[-1][:8]}."
         message.set_content(text)
-        with self.smtp_factory() as server:
+        try:
+            server = self.smtp_factory()
+        except OSError as problem:
+            raise NotSent(f"the mail server couldn't be reached ({type(problem).__name__})") from problem
+        with server:
             server.login(self.config["address"], self.password)
-            server.send_message(message)
+            server.send_message(message)  # raises unless the server took it
+        return Proof(str(message["Message-ID"]))
 
     def acknowledge(self, button_id: str, text: str) -> None:
         return None
@@ -528,6 +625,10 @@ class Bridge:
     reviewer: str = ""
     log: Callable[[str], None] = lambda _line: None
     state: dict[str, Any] = field(default_factory=dict)
+    post: Delivery | None = None  # the record of what came in and what must go out; without one, replies go straight out
+    _n: int = 0                   # the message being dealt with, in that record
+    _key: str = ""
+    _said: int = 0
 
     @property
     def signer(self) -> str:
@@ -535,6 +636,75 @@ class Bridge:
 
     def chats(self) -> dict[str, dict[str, Any]]:
         return self.state.setdefault("chats", {})
+
+    def say(self, where: str, text: str, buttons: list[tuple[str, str]] | None = None, key: str = "") -> None:
+        """Send something, in as many parts as the app needs. With a record, it is kept until the app confirms it."""
+        room = getattr(self.adapter, "limit", LIMIT)
+        parts = [text[at:at + room] for at in range(0, len(text), room)] or [text]
+        if self.post is None:
+            for part in parts[:-1]:
+                self.adapter.send(where, part)
+            self.adapter.send(where, parts[-1], buttons=buttons)
+            return
+        if not key:
+            self._said += 1
+            key = f"{self._key or os.urandom(8).hex()}:{self._said}"
+        for n, part in enumerate(parts):
+            last = n == len(parts) - 1
+            self.post.say(self.adapter.platform, key if last else f"{key}/{n}", where, part, buttons if last else None)
+
+    def ask(self, method: str, route: str, body: dict[str, Any] | None) -> tuple[int, Any]:
+        """The service's answer. When it isn't running, whatever this was for waits instead of failing."""
+        status, value = self.call(method, route, body)
+        if self.post is not None and status == 503 and ((value or {}).get("error") or {}).get("code") == "service_unreachable":
+            raise ServiceDown
+        return status, value
+
+    def receive(self, messages: list[Inbound]) -> None:
+        """Keep what was read before acting on any of it."""
+        for message in messages:
+            if message.user not in self.allow:
+                self.handle(message)  # only notes it in the log; a stranger's words are never kept
+                continue
+            self.post.take(self.adapter.platform, message.key or os.urandom(8).hex(), message.chat, asdict(message))
+
+    def work(self) -> None:
+        """Act on what is kept, oldest first. One that fails is tried again; one that was cut off is never decided twice."""
+        for row in self.post.to_do(self.adapter.platform):
+            message = Inbound(**row["body"])
+            self._n, self._key, self._said = row["n"], f"to:{message.key}", 0
+            try:
+                if row["acting"]:
+                    self.say(message.chat, "I was cut off while passing on your answer, so I haven't used it again. Send /waiting to see whether it still needs you.")
+                else:
+                    self.handle(message)
+                self.post.done(row["n"])
+            except ServiceDown:
+                self.post.later(row["n"], "Chaser isn't running")
+                if row["tries"] == 1:  # not on the first miss: a restart takes a few seconds
+                    self.say(message.chat, "Chaser is restarting. I've kept your message and will start on it as soon as it's back.", key=f"{self._key}:kept")
+                return
+            except Exception as problem:  # noqa: BLE001 - one bad message must not stop the rest, or vanish
+                self.log(f"{self.adapter.label}: trouble with a message: {type(problem).__name__}: {problem}")
+                if self.post.later(row["n"], f"{type(problem).__name__}: {problem}") >= 4:
+                    self.say(message.chat, "Something went wrong with that message and I couldn't start it. Please send it again.", key=f"{self._key}:failed")
+                    self.post.done(row["n"], "failed")
+            finally:
+                self._n, self._key, self._said = 0, "", 0
+
+    def _too_early(self, message: Inbound, chat: dict[str, Any], pending: dict[str, Any]) -> bool:
+        """An answer written before this question reached the person was for something else, so it doesn't count."""
+        if self.post is None or message.at is None:
+            return False
+        asked = self.post.sent(self.adapter.platform, f"{chat['session']}:ask:{pending['id']}")
+        if asked is not None and message.at >= asked["sent_at"] - 1:
+            return False
+        chat["asked"] = None  # put it to them (again)
+        self.say(message.chat, "You wrote that before this reached you, so I haven't used it as the answer. Please answer the one below.")
+        if asked is not None:
+            self._put(message.chat, chat, pending, key=f"{chat['session']}:ask:{pending['id']}:{message.key}")
+            chat["asked"] = pending["id"]
+        return True
 
     def handle(self, message: Inbound) -> None:
         if message.user.startswith("unverified:"):
@@ -551,22 +721,22 @@ class Bridge:
         text = message.text.strip()
         lowered = text.lower()
         if lowered in {"/start", "/help"}:
-            self.adapter.send(message.chat, "Chaser here. Tell me what you need. /new starts fresh, /waiting shows what needs you, "
+            self.say(message.chat, "Chaser here. Tell me what you need. /new starts fresh, /waiting shows what needs you, "
                                             "/stop stops the current task, /stopall stops everything. Send a photo to show me something. I'll ask before anything leaves your computer.")
             return
         if lowered == "/new":
             chat.update(session=None, seen=0, asked=None)
-            self.adapter.send(message.chat, "Fresh conversation. What do you need?")
+            self.say(message.chat, "Fresh conversation. What do you need?")
             return
         if lowered == "/stop" and chat["session"]:
-            status, _ = self.call("POST", f"/v1/agent/sessions/{chat['session']}/cancel", {})
-            self.adapter.send(message.chat, "Stopped." if status == 202 else "Nothing to stop.")
+            status, _ = self.ask("POST", f"/v1/agent/sessions/{chat['session']}/cancel", {})
+            self.say(message.chat, "Stopped." if status == 202 else "Nothing to stop.")
             return
         if lowered == "/stopall":
             from chaser_agent.chaser_work import stop_everything
 
-            stopped = stop_everything(self.call)
-            self.adapter.send(message.chat, f"Stopped {len(stopped)} task(s)." if stopped else "Nothing was running.")
+            stopped = stop_everything(self.ask)
+            self.say(message.chat, f"Stopped {len(stopped)} task(s)." if stopped else "Nothing was running.")
             return
         if lowered == "/waiting":
             self._waiting(message.chat)
@@ -576,34 +746,52 @@ class Bridge:
         if pending and pending.get("kind") == "approval" and (first in YES or first in NO):
             # Email waits longer and threads cross, so there the answer must carry the digest's start.
             if self.adapter.platform == "email" and not (rest.strip() and str(pending.get("digest", "")).startswith(rest.strip()[:8])):
-                self.adapter.send(message.chat, f"Reply with yes {str(pending.get('digest', ''))[:8]} or no {str(pending.get('digest', ''))[:8]} so I know which request you mean.")
+                self.say(message.chat, f"Reply with yes {str(pending.get('digest', ''))[:8]} or no {str(pending.get('digest', ''))[:8]} so I know which request you mean.")
+                return
+            if self.adapter.platform != "email" and self._too_early(message, chat, pending):
+                return
+            if first in YES and self._too_long(pending):
+                self.say(message.chat, "That request is too long to show here in full, so please say yes to it in Chaser on your computer. You can say no here.")
                 return
             self._decide(message.chat, chat, pending, "approve" if first in YES else "reject")
             return
         if pending and pending.get("kind") == "question":
+            if self._too_early(message, chat, pending):
+                return
             options = pending.get("options") or []
             answer = options[int(text) - 1] if text.isdecimal() and 1 <= int(text) <= len(options) else text
-            status, value = self.call("POST", f"/v1/agent/sessions/{chat['session']}/answers", {"question_id": pending["id"], "answer": answer})
+            self._about_to(f"answer {pending['id']}")
+            status, value = self.ask("POST", f"/v1/agent/sessions/{chat['session']}/answers", {"question_id": pending["id"], "answer": answer})
             if status != 202:
-                self.adapter.send(message.chat, f"That didn't go through: {self._error(value)}")
+                self.say(message.chat, f"That didn't go through: {self._error(value)}")
             return
-        extra = {"images": message.images} if message.images else {}
+        extra = {"asked_by": self.signer, **({"images": message.images} if message.images else {}),
+                 **({"message_key": f"{self.adapter.platform}:{message.key}"} if self.post is not None and message.key else {})}
         if chat["session"]:
-            status, value = self.call("POST", f"/v1/agent/sessions/{chat['session']}/messages", {"message": text, **extra})
+            status, value = self.ask("POST", f"/v1/agent/sessions/{chat['session']}/messages", {"message": text, **extra})
             if status == 409:
-                self.adapter.send(message.chat, "I'm still on the last task. Answer it, or send /stop.")
+                self.say(message.chat, "I'm still on the last task. Answer it, or send /stop.")
                 return
         else:
-            status, value = self.call("POST", "/v1/agent/sessions", {"message": text, "reasoner": "auto", **extra})
+            status, value = self.ask("POST", "/v1/agent/sessions", {"message": text, "reasoner": "auto", **extra,
+                                                                     "started_by": {"kind": "channel", "name": self.adapter.label}})
             if status == 201:
                 chat.update(session=value["id"], seen=0, asked=None)
         if status not in {201, 202}:
-            self.adapter.send(message.chat, f"I couldn't start that: {self._error(value)}")
+            self.say(message.chat, f"I couldn't start that: {self._error(value)}")
+
+    def _about_to(self, what: str) -> None:
+        if self.post is not None and self._n:
+            self.post.acting(self._n, what)
+
+    @staticmethod
+    def _too_long(pending: dict[str, Any]) -> bool:
+        return len(visible(json.dumps(pending.get("args") or {}, ensure_ascii=False, indent=1))) > ARGS_SHOWN
 
     def _pending(self, chat: dict[str, Any]) -> dict[str, Any] | None:
         if not chat.get("session"):
             return None
-        status, snap = self.call("GET", f"/v1/agent/sessions/{chat['session']}", None)
+        status, snap = self.ask("GET", f"/v1/agent/sessions/{chat['session']}", None)
         return snap.get("pending") if status == 200 and snap.get("status") in WAITING else None
 
     def _button(self, message: Inbound, chat: dict[str, Any]) -> None:
@@ -613,20 +801,24 @@ class Bridge:
         if not pending or pending.get("id") != approval_id or not str(pending.get("digest", "")).startswith(digest):
             self.adapter.acknowledge(message.button_id, "That request isn't waiting any more; nothing was decided.")
             return
+        if kind == "y" and self._too_long(pending):
+            self.adapter.acknowledge(message.button_id, "Too long to show here in full. Please say yes to it in Chaser on your computer.")
+            return
         self._decide(message.chat, chat, pending, "approve" if kind == "y" else "reject", button_id=message.button_id)
 
     def _decide(self, where: str, chat: dict[str, Any], pending: dict[str, Any], decision: str, *, button_id: str = "") -> None:
-        status, value = self.call("POST", f"/v1/agent/sessions/{chat['session']}/approvals", {
+        self._about_to(f"{decision} {pending['id']}")
+        status, value = self.ask("POST", f"/v1/agent/sessions/{chat['session']}/approvals", {
             "approval_id": pending["id"], "digest": pending["digest"], "decision": decision, "decided_by": self.signer})
         word = "Approved" if decision == "approve" else "Rejected"
         text = f"{word}, signed {self.signer}." if status == 202 else f"That didn't go through: {self._error(value)}"
         self.adapter.acknowledge(button_id, text)
-        self.adapter.send(where, text)
+        self.say(where, text)
 
     def _waiting(self, where: str) -> None:
-        _, value = self.call("GET", "/v1/agent/sessions", None)
+        _, value = self.ask("GET", "/v1/agent/sessions", None)
         rows = [r for r in (value or {}).get("sessions") or [] if r.get("status") in WAITING]
-        self.adapter.send(where, "Nothing is waiting for you." if not rows else
+        self.say(where, "Nothing is waiting for you." if not rows else
                           "Waiting for you:\n" + "\n".join(f"• {str(r.get('title') or '').splitlines()[0][:80]}" for r in rows[:10]))
 
     def chat_for(self, user: str) -> str:
@@ -642,7 +834,7 @@ class Bridge:
     def _busy(self, chat: dict[str, Any]) -> bool:
         if not chat.get("session"):
             return False
-        status, snap = self.call("GET", f"/v1/agent/sessions/{chat['session']}", None)
+        status, snap = self.ask("GET", f"/v1/agent/sessions/{chat['session']}", None)
         return status == 200 and snap.get("status") not in DONE
 
     def deliver(self) -> None:
@@ -653,7 +845,7 @@ class Bridge:
         to allowlisted accounts. A run waiting behind a busy chat keeps working; an approval it needs meanwhile
         waits, and the approval timeout still turns an unanswered one into a no.
         """
-        status, value = self.call("GET", "/v1/agent/sessions", None)
+        status, value = self.ask("GET", "/v1/agent/sessions", None)
         if status != 200:
             return
         rows = [r for r in reversed((value or {}).get("sessions") or []) if (r.get("delivery") or {}).get("platform") == self.adapter.platform]
@@ -681,7 +873,7 @@ class Bridge:
                 later.append(item)
                 continue
             chat.update(session=item["session"], seen=0, asked=None)
-            self.adapter.send(item["chat"], f"Scheduled: {item['name']}. Reply to carry on with it, or /new to start fresh.")
+            self.say(item["chat"], f"Scheduled: {item['name']}. Reply to carry on with it, or /new to start fresh.", key=f"{item['session']}:scheduled")
         self.state["queue"] = later
 
     def follow(self) -> None:
@@ -690,34 +882,44 @@ class Bridge:
         for where, chat in self.chats().items():
             if not chat.get("session"):
                 continue
-            status, page = self.call("GET", f"/v1/agent/sessions/{chat['session']}/events?after={chat['seen']}", None)
+            status, page = self.ask("GET", f"/v1/agent/sessions/{chat['session']}/events?after={chat['seen']}", None)
             if status != 200:
                 continue
-            steps = []
+            steps, sid, seen = [], chat["session"], chat["seen"]
             for event in page.get("events") or []:
-                chat["seen"] = event["seq"]
+                seen = event["seq"]
                 data, kind = event.get("data") or {}, event.get("type")
                 if kind == "tool_started" and data.get("tool") != "update_plan":
                     steps.append(str(data.get("tool")))
                 elif kind == "turn_finished":
                     if steps:
-                        self.adapter.send(where, "Steps: " + ", ".join(steps))
+                        self.say(where, "Steps: " + ", ".join(steps), key=f"{sid}:steps:{seen}")
                         steps = []
-                    self.adapter.send(where, str(data.get("answer") or data.get("error") or "Done."))
+                    self.say(where, str(data.get("answer") or data.get("error") or "Done."), key=f"{sid}:answer:{seen}")
+                elif kind == "interrupted":
+                    self.say(where, f"{data.get('error') or 'Chaser was cut off during that step.'} Reply to carry on.", key=f"{sid}:cut:{seen}")
             if steps:
-                self.adapter.send(where, "Working: " + ", ".join(steps))
+                self.say(where, "Working: " + ", ".join(steps), key=f"{sid}:steps:{seen}")
+            chat["seen"] = seen  # only now that every reply above is kept
             pending = self._pending(chat)
             if pending and pending.get("id") != chat.get("asked"):
+                self._put(where, chat, pending, key=f"{sid}:ask:{pending.get('id')}")
                 chat["asked"] = pending.get("id")
-                if pending.get("kind") == "approval":
-                    args = json.dumps(pending.get("args") or {}, ensure_ascii=False, indent=1)
-                    digest = str(pending.get("digest", ""))
-                    self.adapter.send(where, f"Needs your yes: {asked_for(pending)}\n{pending.get('tool')} {args[:1500]}\n\ndigest {digest[:16]}…, signed {self.signer}",
-                                      buttons=[("Yes", f"y:{pending['id']}:{digest[:16]}"), ("No", f"n:{pending['id']}:{digest[:16]}")])
-                else:
-                    options = pending.get("options") or []
-                    lines = [f"Chaser asks: {pending.get('question')}", *(f"{n}. {o}" for n, o in enumerate(options, 1))]
-                    self.adapter.send(where, "\n".join(lines))
+
+    def _put(self, where: str, chat: dict[str, Any], pending: dict[str, Any], *, key: str) -> None:
+        """Put a waiting question or approval to the person, with everything they'd be saying yes to."""
+        if pending.get("kind") != "approval":
+            lines = [f"Chaser asks: {pending.get('question')}", *(f"{n}. {o}" for n, o in enumerate(pending.get("options") or [], 1))]
+            self.say(where, "\n".join(lines), key=key)
+            return
+        args = visible(json.dumps(pending.get("args") or {}, ensure_ascii=False, indent=1))
+        digest, long = str(pending.get("digest", "")), self._too_long(pending)
+        notes = "".join(f"\n{visible(str(note))}" for note in pending.get("notes") or [])
+        warning = (f"\n{notes}" if notes else "") + (f"\n\n{pending['warning']}" if pending.get("warning") else "")
+        rest = f"\n…{len(args) - 1500} more characters. It's too long to show here in full, so say yes to it in Chaser on your computer. You can say no here." if long else ""
+        no = ("No", f"n:{pending['id']}:{digest[:16]}")
+        self.say(where, f"Needs your yes: {visible(asked_for(pending))}\n{pending.get('tool')} {args[:1500] if long else args}{rest}{warning}\n\ndigest {digest[:16]}…, signed {self.signer}",
+                 buttons=[no] if long else [("Yes", f"y:{pending['id']}:{digest[:16]}"), no], key=key)
 
     @staticmethod
     def _error(value: Any) -> str:
@@ -747,6 +949,27 @@ def _state_path(settings: dict[str, Any]) -> Path:
     return Path(settings["data_dir"]) / "channels" / "state.json"
 
 
+def record(settings: dict[str, Any]) -> Delivery:
+    return Delivery(Path(settings["data_dir"]) / "channels" / "delivery.db")
+
+
+def _keep_state(path: Path, state: dict[str, Any], lock: threading.Lock) -> None:
+    """Replace the file in one move, so a power cut leaves the old one or the new one and never half of either."""
+    with lock:
+        for _ in range(20):
+            try:
+                text = json.dumps(state)
+                break
+            except RuntimeError:  # another channel's thread added to it while it was being read
+                time.sleep(0.01)
+        else:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_suffix(".partial")
+        partial.write_text(text, encoding="utf-8")
+        os.replace(partial, path)
+
+
 def run(settings: dict[str, Any], call: Callable[[str, str, dict[str, Any] | None], tuple[int, Any]], *, log: Callable[[str], None] = print,
         stop: threading.Event | None = None) -> None:
     """Serve every configured channel until stopped. State (offsets, which chat is which session) survives restarts."""
@@ -756,7 +979,7 @@ def run(settings: dict[str, Any], call: Callable[[str, str, dict[str, Any] | Non
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
-    bridges = []
+    bridges, lock, post = [], threading.Lock(), None
     for platform, value in configured(settings).items():
         if platform != "signal" and not load_token(platform):
             log(f"{PLATFORMS[platform]['label']}: no token saved; run chaser channels add {platform}")
@@ -764,25 +987,52 @@ def run(settings: dict[str, Any], call: Callable[[str, str, dict[str, Any] | Non
         adapter = adapter_for(platform, settings, state)
         if isinstance(adapter, Telegram):
             adapter.offset = int(state.get("telegram_offset") or 0)
-        bridges.append(Bridge(adapter, [str(x) for x in value["allow"]], call, settings.get("reviewer") or "", log, state.setdefault(platform, {})))
+        if platform == "email" and adapter.checked_by is None:
+            log("Email: nobody will be heard yet, because Chaser doesn't know how your mail server signs its sender checks. "
+                "Set auth_server for the email channel to the first word of the Authentication-Results line in a mail you received.")
+        post = post or record(settings)
+        bridges.append(Bridge(adapter, [str(x) for x in value["allow"]], call, settings.get("reviewer") or "", log, state.setdefault(platform, {}), post))
         log(f"{adapter.label}: listening for {len(value['allow'])} allowed account(s)")
     if not bridges:
         return
 
     def serve(bridge: Bridge) -> None:
+        name, stuck = bridge.adapter.platform, 0
         while not stop.is_set():
+            before = copy.deepcopy(getattr(bridge.adapter, "state", None)), getattr(bridge.adapter, "offset", None)
             try:
-                for message in bridge.adapter.poll():
-                    bridge.handle(message)
-                bridge.follow()
+                bridge.receive(bridge.adapter.poll())
+                stuck = 0
+            except Exception as exc:  # a channel hiccup must not take Chaser down
+                log(f"{bridge.adapter.label}: {type(exc).__name__}: {exc}")
+                stuck += 1
+                if stuck < 3:  # go back to where it was, so nothing read but not kept is skipped. After that, move past it.
+                    if before[0] is not None:
+                        bridge.adapter.state.clear()
+                        bridge.adapter.state.update(before[0])
+                    if before[1] is not None:
+                        bridge.adapter.offset = before[1]
+                stop.wait(10)
+            try:
                 if isinstance(bridge.adapter, Telegram):
                     state["telegram_offset"] = bridge.adapter.offset
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(state), encoding="utf-8")
-            except Exception as exc:  # a channel hiccup must not take Chaser down
+                _keep_state(path, state, lock)
+                getattr(bridge.adapter, "settle", lambda: None)()
+                bridge.work()
+                bridge.follow()
+            except ServiceDown:
+                pass  # kept, and tried again on the next round
+            except Exception as exc:  # noqa: BLE001
+                log(f"{bridge.adapter.label}: {type(exc).__name__}: {exc}")
+                stop.wait(10)
+            try:  # replies go out even while Chaser itself is restarting
+                bridge.post.send_waiting(name, bridge.adapter.send, lambda line: log(f"{bridge.adapter.label}: {line}"))
+                _keep_state(path, state, lock)
+            except Exception as exc:  # noqa: BLE001
                 log(f"{bridge.adapter.label}: {type(exc).__name__}: {exc}")
                 stop.wait(10)
 
+    post.tidy()
     threads = [threading.Thread(target=serve, args=(b,), daemon=True, name=f"chaser-{b.adapter.platform}") for b in bridges]
     for thread in threads:
         thread.start()
@@ -803,6 +1053,16 @@ def start_background(settings: dict[str, Any], log: Callable[[str], None]) -> th
     """Used by the gateway's supervisor: serve the channels next to the service, if any are set up."""
     if not configured(settings):
         return None
-    thread = threading.Thread(target=run, args=(settings, service_caller(settings)), kwargs={"log": log}, daemon=True, name="chaser-channels")
+
+    def keep_running() -> None:
+        while True:
+            try:
+                run(settings, service_caller(settings), log=log)
+                return  # nothing is set up
+            except Exception as exc:  # noqa: BLE001 - start again rather than going quiet for good
+                log(f"Messaging stopped: {type(exc).__name__}: {exc}. Starting it again in 30 s")
+                time.sleep(30)
+
+    thread = threading.Thread(target=keep_running, daemon=True, name="chaser-channels")
     thread.start()
     return thread

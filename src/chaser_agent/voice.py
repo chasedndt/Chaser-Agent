@@ -32,6 +32,9 @@ MAX_SPOKEN = 1200
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SOON = getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0)  # short, and someone is waiting for it, so it goes ahead of background work
 WHEN = {"asked": "When I talk to it", "always": "Always", "never": "Never"}
+# whisper.cpp's maths library sets memory aside for every thread it might use. On a computer with many, that alone goes over the
+# ceiling Chaser's service runs under, and it stops before it has listened. One is enough, and no slower: -t sets the real work.
+SMALL = {"OPENBLAS_NUM_THREADS": "1"}
 ENGINES = {"whisper-cpp": "whisper.cpp", "faster-whisper": "faster-whisper", "windows": "Windows dictation"}
 _busy = threading.Lock()
 _loaded: dict[str, Any] = {}
@@ -153,7 +156,7 @@ def hear(sound: bytes, settings: dict[str, Any]) -> dict[str, Any]:
             take.write_bytes(sound)
             if ears == "whisper-cpp":
                 program, model = _whisper_cpp(settings) or (Path(), Path())
-                text = _run([str(program), "-m", str(model), "-f", str(take), "-nt", "-np", "-t", str(max(1, min(4, (os.cpu_count() or 4) // 2)))], 120)  # more threads are slower when the computer is busy
+                text = _run([str(program), "-m", str(model), "-f", str(take), "-nt", "-np", "-t", str(max(1, min(4, (os.cpu_count() or 4) // 2)))], 120, SMALL)  # more threads are slower when the computer is busy
             elif ears == "windows":
                 text = _run([str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"), "-NoProfile", "-NonInteractive",
                              "-Command", WINDOWS_DICTATION], 120, {"CHASER_HEARD": str(take)})

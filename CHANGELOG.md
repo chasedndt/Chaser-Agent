@@ -1,0 +1,32 @@
+# Changelog
+
+## 0.2.0
+
+**New**
+
+- A smaller Chaser that stays out of the way: a head in a box, a tab at the side, or just its face. It looks round and blinks now and then, and one press puts it away.
+- A list of every Claude Code and Codex session on your computer, by name, with whether it's working, finished, has failed or has gone quiet. Off until you turn it on.
+- What's running on each of your computers, when ChaseOS connects them: how many tasks are working, waiting or stuck, and when each computer was last heard from. You can ask Chaser about it too.
+- A ring round Chaser that's always there: dim at rest, moving while something works, orange when something needs you, red when something fails.
+- Reminders and goals, in your own words.
+- Point at something, or drop Chaser on it, and say what you want done. If it can't tell what's underneath, it says so instead of guessing.
+- Other programs on your computer can connect to Chaser, report their work and take an instruction you send.
+- Up to four backup models behind your main one. A backup that costs money is never used unless you allow it.
+
+**Safer**
+
+- Email that only claims to be from you is no longer accepted as you. Update if you set up messaging in 0.1.0.
+- A late "yes" can no longer approve a newer request.
+- An approved action is checked again just before it runs, and is never sent twice.
+- If Chaser is cut off part-way through an action, it says it isn't sure whether the action happened.
+- What another agent asks for is kept apart from what you asked for.
+- Only one Chaser service can use your data at a time, and updating replaces the old one.
+
+**Known limits**
+
+- Windows only, and only while your computer is on.
+- The session list covers Claude Code and Codex on this computer. It can't see when one of them is waiting for your answer.
+
+## 0.1.0
+
+First public release for Windows.

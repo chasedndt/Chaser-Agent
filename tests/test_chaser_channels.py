@@ -58,7 +58,8 @@ def test_strangers_are_ignored_and_nothing_starts() -> None:
 def test_a_message_from_the_owner_starts_a_session() -> None:
     door, _, service = bridge(FakeService(status="reasoning", pending=None))
     door.handle(Inbound("42", "42", "Draft a reply to Sam"))
-    assert ("POST", "/v1/agent/sessions", {"message": "Draft a reply to Sam", "reasoner": "auto"}) in service.calls
+    started_by = {"kind": "channel", "name": "Telegram"}
+    assert ("POST", "/v1/agent/sessions", {"message": "Draft a reply to Sam", "reasoner": "auto", "started_by": started_by, "asked_by": "Chase (Telegram)"}) in service.calls
     assert door.chats()["42"]["session"] == "as-1"
 
 

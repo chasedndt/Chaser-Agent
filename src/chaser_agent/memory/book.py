@@ -293,13 +293,17 @@ class MemoryBook:
 
     # --- Suggesting and deciding -----------------------------------------------------------------
 
-    def _create(self, text: str, kind: str, *, basis: str, run_id: str, added_by: str, title: str = "", subjects: list[str] | None = None) -> MemoryRecord:
+    def _create(self, text: str, kind: str, *, basis: str, run_id: str, added_by: str, title: str = "", subjects: list[str] | None = None,
+                read_before: list[dict[str, Any]] | None = None) -> MemoryRecord:
         at = _now()
         kind = kind if kind in KINDS else "fact"
         memory_id = "mem-" + hashlib.sha256(f"{at}\0{run_id}\0{text}".encode("utf-8")).hexdigest()[:16]
         about = {"basis": " ".join(basis.split())[:MAX_TEXT], "added_by": added_by, "topic": self._file_under(text, kind, title)}
         if subjects:
             about["sensitive"] = subjects
+        if read_before:
+            about["read_before"] = [{"tool": row["tool"], "sha256": row["sha256"]} for row in read_before[-20:]]
+            about["injection_signals"] = sorted({signal for row in read_before for signal in row["signals"]})
         record = MemoryRecord(
             memory_id=memory_id, memory_type=kind, content=text, status="candidate", scope="operator",
             privacy_class="private", stability="stable", confidence="operator_stated" if added_by == "you" else "agent_proposed",
@@ -308,7 +312,8 @@ class MemoryBook:
         self.store.create(record)
         return record
 
-    def suggest(self, text: str, basis: str, *, kind: str = "fact", session_id: str = "", topic: str = "", subject: str = "", added_by: str = "chaser", limit: int = MAX_WAITING) -> dict[str, Any]:
+    def suggest(self, text: str, basis: str, *, kind: str = "fact", session_id: str = "", topic: str = "", subject: str = "", added_by: str = "chaser", limit: int = MAX_WAITING,
+                read_before: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Chaser would like to remember something. Says what became of it; nothing is used until the person keeps it."""
         refused = sensitive.never(f"{text} {basis}")
         if refused:
@@ -332,7 +337,7 @@ class MemoryBook:
             return {"status": "declined_before", "note": "The operator said no to this before. Don't suggest it again."}
         if len(self._records(("candidate",))) >= limit:
             return {"status": "too_many_waiting", "note": "Too many suggestions are waiting for the operator already."}
-        record = self._create(text, kind, basis=basis, run_id=session_id or "operator", added_by=added_by, title=topic, subjects=found)
+        record = self._create(text, kind, basis=basis, run_id=session_id or "operator", added_by=added_by, title=topic, subjects=found, read_before=read_before)
         return {"status": "suggested", "id": record.memory_id, "topic": record.metadata_json["topic"], "note": "A person decides whether to keep this. It will not be used until then."}
 
     def _review(self, record: MemoryRecord, by: str, text: str | None = None, kind: str | None = None, topic: str | None = None, allow: bool = False) -> MemoryRecord:

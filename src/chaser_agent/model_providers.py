@@ -37,6 +37,8 @@ CATALOGUE: tuple[Provider, ...] = (
              "chaseos", "https://chaseos.ai/api/cloud/v1", "CHASEOS_CLOUD_KEY", "https://chaseos.ai", model="chaseos/balanced"),
     Provider("claude-cli", "Claude (Claude Code sign-in)", "Uses this computer's Claude Code sign-in. No key here.", "claude-cli",
              needs_key=False),
+    Provider("antigravity-plan", "Google AI plan (Antigravity sign-in)", "Uses this computer's Antigravity sign-in. No key here.",
+             "antigravity-plan", needs_key=False),
     Provider("openrouter", "OpenRouter", "Hundreds of models behind one key.", "openai", "https://openrouter.ai/api/v1",
              "OPENROUTER_API_KEY", "https://openrouter.ai/keys", model="openrouter/auto"),
     Provider("openai", "OpenAI", "OpenAI's API on your own key.", "openai", "https://api.openai.com/v1", "OPENAI_API_KEY",
@@ -74,7 +76,7 @@ def group(provider: Provider) -> str:
     can stop working without warning, and its terms usually aren't meant to power another agent."""
     if provider.id == DEFAULT:
         return "Recommended"
-    if provider.kind in {"claude-cli", "bridge"}:
+    if provider.kind in {"claude-cli", "antigravity-plan", "bridge"}:
         return "Advanced"
     return "On this computer" if provider.id in LOCAL else "Bring your own key"
 

@@ -15,7 +15,7 @@ from chaser_agent.overlay import launcher
 from chaser_agent.overlay import package as packager
 from chaser_agent.overlay import release as releaser
 
-SIZES = {"icon": "a head in a box", "side": "a tab on the side", "bar": "the bar", "panel": "the panel", "full": "filling the screen"}
+SIZES = {"mini": "just the face", "icon": "a head in a box", "side": "a tab on the side", "bar": "the bar", "panel": "the panel", "full": "filling the screen"}
 SAID = {"hide": "Hidden. Find Chaser by the clock.", "toggle": "Done.", "close": "The overlay is closed. Chaser itself is still running."}
 
 
@@ -120,7 +120,7 @@ def _list(args: argparse.Namespace) -> None:
         print(json.dumps(rows, ensure_ascii=False, indent=1))
         return
     for row in rows:
-        print(f"{attention.label(row['source'])}: {row['title']} ({row['kind']}, {int((time.time() - row['at']) // 60)} min)")
+        print(f"{attention.label(row['source'])}: {row['title']} ({'no recent word' if row['state'] == 'silent' else row['kind']}, {int((time.time() - row['heard']) // 60)} min)")
     if not rows:
         print("No other agent has reported anything. Chaser's own are under: chaser waiting")
 
@@ -137,7 +137,7 @@ def run_attention(args: argparse.Namespace) -> int:
     try:
         if args.action == "report":
             item = attention.report(source, args.id or "main", args.kind, args.title or "", detail=args.detail or "", link=args.link or "",
-                                    stands_for=args.minutes * 60 if args.minutes else None)
+                                    stands_for=args.minutes * 60 if args.minutes else None, every=args.every)
             print(f"Reported: {item['title']}")
         elif args.action == "clear":
             print(f"Cleared {attention.clear(source, args.id)}.")
@@ -170,5 +170,6 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     needs.add_argument("--detail")
     needs.add_argument("--link", help="https, or a page on this computer.")
     needs.add_argument("--minutes", type=float, help="How long it stands if nothing replaces it.")
+    needs.add_argument("--every", type=float, metavar="SECONDS", help="A promise to report again this often. Miss it and the list says there's been no recent word.")
     needs.add_argument("--json", action="store_true")
     needs.set_defaults(func=run_attention)

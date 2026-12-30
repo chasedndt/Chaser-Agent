@@ -24,7 +24,7 @@ from chaser_agent.overlay import build as builder
 
 APP_FOLDER = "overlay-app"
 EXE_ENV = "CHASER_OVERLAY_EXE"
-LEVELS = ("icon", "side", "bar", "panel", "full")
+LEVELS = ("rest", "mini", "icon", "side", "bar", "panel", "full")
 START_WAIT = 180  # a busy computer can take over a minute to start the service, and the window says so meanwhile
 
 
@@ -96,7 +96,9 @@ def connect(*, may_start: bool) -> dict[str, Any]:
     """Where the service is and how to reach it, for the overlay program. Starts the service only if allowed."""
     settings = chaser_home.load()
     port = int(settings["port"])
-    health = setup_checks.gateway_health(port)
+    health = setup_checks.on_port(port)
+    if may_start and _left_over(health) and gateway_service.stop(settings)[0]:
+        health = None  # it was running the version before an update, which can't serve this one's pages
     if not (health and health.get("service") == "chaser-agent"):
         if not may_start:
             return {"chaser_overlay": 1, "ok": False, "message": "Chaser isn't running."}
@@ -114,6 +116,13 @@ def connect(*, may_start: bool) -> dict[str, Any]:
     if not _answers_to(port, token):
         return {"chaser_overlay": 1, "ok": False, "message": f"Another Chaser is already using port {port}, so this one can't start. Close that one first."}
     return {"chaser_overlay": 1, "ok": True, "port": port, "token": token, "shortcuts": settings["shortcuts"]}
+
+
+def _left_over(health: dict[str, Any] | None) -> bool:
+    """Whether Chaser's service started from other code than this installed copy has now."""
+    if not (health and health.get("service") == "chaser-agent" and chaser_home.private_copy()):
+        return False
+    return health.get("build") != chaser_home.code_stamp()
 
 
 def _answers_to(port: int, token: str) -> bool:

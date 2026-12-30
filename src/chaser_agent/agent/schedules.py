@@ -400,7 +400,7 @@ class Scheduler:
                 schedule["message"], title=f"{schedule['name']} (scheduled)", permission_mode=schedule.get("permission_mode", "ask"),
                 set_by=f"schedule {schedule['id']} set by {schedule.get('created_by') or 'local_operator'}",
                 schedule={"id": schedule["id"], "name": schedule["name"], "trigger": trigger, "due": _iso(due)},
-                delivery=schedule.get("channel") or None, standing_grant=grant,
+                delivery=schedule.get("channel") or None, standing_grant=grant, asked_by=schedule.get("created_by"),
             )
         except Exception as exc:  # noqa: BLE001 - a bad schedule must not stop the others
             return self.store.record({**row, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"[:300]})

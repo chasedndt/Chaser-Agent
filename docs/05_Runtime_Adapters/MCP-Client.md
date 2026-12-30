@@ -56,7 +56,9 @@ dashes as underscores) for Chaser's service.
    model (the same injection patterns the quarantine uses) can't be allowed. Every MCP tool's description carries a
    note that it comes from the server.
 4. **Approval.** See the side-effect decision below. Approvals are bound to the digest of the exact tool and arguments,
-   signed by name and written to the receipt, as for every tool.
+   signed by name and written to the receipt, as for every tool. The yes also covers the server and its sign-in, compared
+   again right before the call. If an answer never comes after a call was sent, the receipt says "not sure it went" and
+   Chaser doesn't repeat it by itself. See [approvals and outcomes](../01_Product/Chaser-Agent-Approvals-and-Outcomes.md).
 5. **Budget.** Each server has a call limit per session, shared by all its tools, on top of the hard limits
    (`chaser limits`) and the loop guard.
 6. **Arguments.** Checked against the tool's schema before anything runs. Chaser checks the common JSON Schema keywords

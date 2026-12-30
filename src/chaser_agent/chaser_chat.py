@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable
 
 from chaser_agent import chaser_home, chaser_inputs, setup_checks, terminal_theme
+from chaser_agent.agent.visible import visible_text
 from chaser_agent.attention import asked_for
 
 ACTIVE = {"queued", "reasoning", "running_tool"}
@@ -92,6 +93,12 @@ class Chat:
             args = data.get("args") or {}
             hint = next((str(args[k]) for k in ("query", "path", "url", "name", "title", "id") if k in args), "")
             self.say(f"  {self.paint('●', 'teal')} {self.paint(str(data.get('tool')), 'text')}{self.paint('  ' + hint[:80], 'dim') if hint else ''}")
+        elif kind == "tool_finished" and data.get("status") == "unknown":
+            self.say(f"  {self.paint('? Not sure it went', 'warn')} {data.get('tool')}. {visible_text(str(data.get('check') or ''))} Chaser won't do it again by itself.")
+        elif kind == "approval_outdated":
+            self.say(f"  {self.paint('! Stopped just before acting', 'warn')}, because it had changed since you said yes.")
+        elif kind == "outcome_checked":
+            self.say(f"  {self.paint('●', 'teal')} Checked {data.get('tool')}: {'it did arrive' if data.get('arrived') else 'it did not arrive'}.")
         elif kind == "tool_finished" and data.get("status") not in (None, "ok", "succeeded", "done"):
             self.say(f"  {self.paint('✗', 'fail')} {data.get('tool')}: {data.get('status')}")
         elif kind == "tool_denied":
@@ -153,6 +160,9 @@ class Chat:
                     self.paint(f"{pending.get('tool')}, with exactly this:", "dim"), *(self.paint("  " + line[:84], "dim") for line in args[:20])]
             if len(args) > 20:
                 body.append(self.paint(f"  … {len(args) - 20} more lines in the HUD", "dim"))
+            body += [visible_text(note) for note in pending.get("notes") or []]
+            if pending.get("warning"):
+                body.append(self.paint(visible_text(str(pending["warning"])), "warn"))
             signed = self.decided_by or "local_operator (set your name: chaser setup name)"
             body += ["", self.paint(f"digest {str(pending.get('digest'))[:24]}…   signed {signed}", "dim")]
             self.card(body, title=self.paint("Needs your yes", "warn"), tone="warn")
@@ -184,7 +194,7 @@ class Chat:
         if images:
             self.say(f"  {self.paint('▣', 'teal')} {self.paint('with ' + chaser_inputs.describe(images), 'dim')}")
             message = message.strip() or "What's in this picture?"
-        extra = {"images": images} if images else {}
+        extra = {**({"images": images} if images else {}), **({"asked_by": self.decided_by} if self.decided_by else {})}
         if self.session:
             status, value = self.call("POST", f"/v1/agent/sessions/{self.session}/messages", {"message": message, **extra})
             if status == 409:
@@ -196,6 +206,8 @@ class Chat:
             if self.mode != "ask":
                 body.update(permission_mode=self.mode, set_by=self.decided_by or "local_operator")
             status, value = self.call("POST", "/v1/agent/sessions", body)
+            if status == 400 and body.pop("asked_by", None):  # Nothing was started. A service from before this label refuses it, so ask without it.
+                status, value = self.call("POST", "/v1/agent/sessions", body)
             if status == 201:
                 self.session, self.seen = value["id"], 0
         if status not in {201, 202}:

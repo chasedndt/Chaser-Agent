@@ -40,7 +40,7 @@ READ_ME = """Chaser {version}
 Open Chaser. It appears at the top right of your screen and stays there in every app.
 
   Ctrl+Alt+Shift+C       open Chaser from any app, and again to put it away
-  Ctrl+Alt+Shift+Space   hold and talk to Chaser (tap twice to keep listening, Esc cancels)
+  Ctrl+Windows           hold and talk to Chaser (tap twice to keep listening, Esc cancels). Settings changes the keys
   Ctrl+Alt+Pause         stop everything Chaser is doing (Ctrl+Alt+Shift+S on a laptop)
   Esc                    one size smaller, down to a head in a box. Drag that to the edge and it becomes a tab there
 

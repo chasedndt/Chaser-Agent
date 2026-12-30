@@ -12,17 +12,18 @@ import re
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from chaser_agent import chaser_home, voice
+from chaser_agent import chaser_home, nearby, voice
 from chaser_agent.agent import record, suggestions
 from chaser_agent.memory.book import SensitiveSubject
 
 MEMORY, RECORD, PERMISSIONS = "/v1/agent/memory", "/v1/agent/record", "/v1/agent/permissions"
 SUGGESTIONS, SCHEDULES, VOICE, BROWSER = "/v1/agent/suggestions", "/v1/agent/schedules", "/v1/agent/voice", "/v1/agent/browser"
 HEAR = f"{VOICE}/hear"
+PROJECTS = "/v1/agent/projects"
 POSTS = frozenset(
-    [f"{MEMORY}/{name}" for name in ("add", "keep", "keep-all", "decline", "delete", "delete-all", "pause", "switch", "profile", "topic", "delete-topic", "delete-sensitive", "noticed", "tidy", "bring")]
+    [f"{MEMORY}/{name}" for name in ("add", "keep", "keep-all", "decline", "delete", "delete-all", "pause", "switch", "profile", "topic", "delete-topic", "delete-sensitive", "noticed", "tidy", "bring", "take")]
     + [f"{PERMISSIONS}/{name}" for name in ("site", "tool", "browser")]
-    + [f"{SUGGESTIONS}/hide", f"{SCHEDULES}/add", f"{SCHEDULES}/remove", f"{SCHEDULES}/enable", HEAR, f"{VOICE}/say", f"{VOICE}/speak", f"{BROWSER}/show"]
+    + [f"{SUGGESTIONS}/hide", f"{SCHEDULES}/add", f"{SCHEDULES}/remove", f"{SCHEDULES}/enable", HEAR, f"{VOICE}/say", f"{VOICE}/speak", f"{BROWSER}/show", f"{PROJECTS}/look"]
 )
 ONE_MEMORY = re.compile(rf"^{MEMORY}/([A-Za-z0-9][A-Za-z0-9._:-]{{0,79}})$")
 EFFECTS = {"read_only": "Reads only", "local_write": "Writes on this computer", "external_effect": "Can act outside this computer"}
@@ -50,7 +51,8 @@ def permissions(runtime: Any) -> dict[str, Any]:
         "browser": {**(web.status() if web is not None else {"mode": "off", "browser": None, "connected": False, "tabs": 0}), "chosen": mode, "restart": mode != (web.mode if web is not None else "off")},
         "limits": {name: getattr(runtime.limits, name) for name in ("approval_timeout_minutes", "repeat_limit") if hasattr(runtime.limits, name)},
         "always_asks": ["Sending a message, email or form", "Buying or paying", "Posting or sharing", "Deleting or cancelling",
-                        "Anything from another program that isn't marked read-only"],
+                        "Anything from another program that isn't marked read-only",
+                        *([f"Someone other than whoever asked, on every yes. {runtime.approval_rules()['words']}"] if runtime.approval_rules()["separate_approver"] else [])],
         "never": ["Type a password, a code or a card number", "Download a file or hand one over", "Approve anything by voice", "Solve a check that you're human", "Open a site you've blocked", "Say yes for you", "Change its own permissions"],
     }
 
@@ -63,6 +65,10 @@ def handle_get(handler: Any, runtime: Any) -> bool:
             handler._reply(200, runtime.memory.overview())
         elif parts.path == f"{MEMORY}/profile" and runtime.memory is not None:
             handler._reply(200, runtime.memory.profile())
+        elif parts.path == f"{MEMORY}/found":
+            handler._reply(200, {"found": nearby.memories()})
+        elif parts.path == PROJECTS:
+            handler._reply(200, nearby.status())
         elif parts.path == f"{MEMORY}/export" and runtime.memory is not None:
             handler._reply(200, {"text": runtime.memory.export()})
         elif parts.path == RECORD:
@@ -202,7 +208,13 @@ def handle_post(handler: Any, runtime: Any, request: dict[str, Any]) -> None:
     route = urlsplit(handler.path).path
     area, _, action = route.rpartition("/")
     try:
-        if area == MEMORY:
+        if route == f"{MEMORY}/take" and runtime.memory is not None:
+            names = request.get("from")
+            handler._reply(200, nearby.take(runtime.memory, names if isinstance(names, list) and all(isinstance(name, str) for name in names) else []))
+        elif area == PROJECTS:
+            chosen = request.get("folders")
+            handler._reply(200, nearby.switch(_flag(request, "on"), chosen if isinstance(chosen, list) else None))
+        elif area == MEMORY:
             _memory(handler, runtime, action, request)
         elif area == PERMISSIONS:
             _permission(handler, runtime, action, request)

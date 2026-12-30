@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import sys
+
+if __name__ == "__main__" and sys.argv[1:2] in (["serve"], ["ask"], ["decide"], ["provider"], ["open"], ["agent-status"], ["receipts"]):
+    from chaser_agent.process_limits import go_ahead
+
+    go_ahead()  # Someone is waiting for these, and the imports below are most of what they wait for on a busy computer.
+
 import argparse
 import json
 import os
-import sys
+import signal
+import threading
 from pathlib import Path
 from typing import Any, cast
 
@@ -247,8 +255,17 @@ def run_review_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _asked_to_stop(*_: object) -> None:
+    raise KeyboardInterrupt
+
+
 def run_serve_command(args: argparse.Namespace) -> int:
-    from chaser_agent.local_http import create_server, load_or_create_token
+    from chaser_agent.process_limits import go_ahead, hold_ancestors, limit_memory
+
+    hold_ancestors()  # Before anything slow, while the program that started this one is still there.
+    go_ahead()
+    from chaser_agent.local_http import LOOPBACK_HOST, create_server, load_or_create_token
+    from chaser_agent.service_record import AlreadyRunning, ServiceRecord, summary, wait_for_port
 
     requested_data_dir = Path(args.data_dir)
     if requested_data_dir.is_symlink():
@@ -261,17 +278,23 @@ def run_serve_command(args: argparse.Namespace) -> int:
     if not 1 <= args.port <= 65535:
         print("error: port must be between 1 and 65535", file=sys.stderr)
         return 2
+    record = ServiceRecord(data_dir, args.port)
     try:
         if args.memory_limit_mb:
-            from chaser_agent.process_limits import limit_memory
-
             limit_memory(process_mb=args.memory_limit_mb, total_mb=args.memory_limit_mb * 3)
         token, token_path = load_or_create_token(data_dir)
+        # Both checks come before the saved tasks are opened: opening them marks any that are running as cut short.
+        record.claim()
+        if not wait_for_port(LOOPBACK_HOST, args.port):
+            raise OSError(f"another program is using port {args.port}")
+        record.mark("folder_and_port")
         agent = None
         if not args.review_only:
             from chaser_agent.agent.service import build_runtime
 
             agent = build_runtime(data_dir, packs=tuple(Path(item) for item in args.pack), claude_model=args.claude_model)
+            agent.service_summary = lambda: summary(data_dir)
+            record.mark("tools_and_saved_tasks")
         server = create_server(
             data_dir=data_dir,
             token=token,
@@ -280,35 +303,59 @@ def run_serve_command(args: argparse.Namespace) -> int:
             voice_library=Path(args.voice_library) if args.voice_library else None,
             agent=agent,
         )
+        record.mark("server")
+    except AlreadyRunning as exc:
+        print(f"{exc} This one has stopped.", file=sys.stderr)
+        return 3
     except (OSError, ValueError) as exc:
+        record.stopped(f"could not start: {exc}"[:300])
         print(f"error: local HTTP startup failed: {exc}", file=sys.stderr)
         return 2
+    except BaseException as exc:
+        record.stopped(f"could not start: {type(exc).__name__}")
+        raise
+    record.ready()
     print(f"Chaser Agent local API: http://127.0.0.1:{server.server_port}/v1/health")
     print(f"Bearer token file: {token_path}")
     if agent is None:
         print("Review-only. No provider, tool, computer-use, or memory-promotion authority.")
     else:
         print(f"Agent tools: {len(agent.toolbox.ids())}. Workflows: {', '.join(agent.workflows)}. Packs: {len(agent.loaded_packs)}.")
-        print("Sending mail, publishing, paying and deploying have no route through this service.")
-    print("Local Pocket Alba voice: configured" if server.voice else "Local Pocket Alba voice: not configured")
+        outside = [name for name in agent.toolbox.ids() if getattr(agent.toolbox.get(name), "side_effect_class", "") == "external_effect"]
+        if outside:
+            print(f"{len(outside)} connected tools can act beyond this computer. Every call to one waits for your yes.")
+        else:
+            print("Sending mail, publishing, paying and deploying have no route through this service.")
     if getattr(args, "harness", None):
-        if agent is None:
-            print("error: --harness needs the agent loop (drop --review-only)", file=sys.stderr)
-            return 2
+        problem = "--harness needs the agent loop (drop --review-only)" if agent is None else ""
         key = os.environ.pop(args.harness_key_env, "")   # taken out of the environment so nothing launched inherits it
-        try:
-            from chaser_agent import harness_http
-            harness = harness_http.start(agent, args.harness, key)
-        except (OSError, ValueError) as exc:
-            print(f"error: harness listener failed: {exc}", file=sys.stderr)
+        if not problem:
+            try:
+                from chaser_agent import harness_http
+
+                harness_http.start(agent, args.harness, key)
+            except (OSError, ValueError) as exc:
+                problem = f"harness listener failed: {exc}"
+        if problem:
+            server.server_close()
+            record.stopped(f"could not start: {problem}"[:300])
+            print(f"error: {problem}", file=sys.stderr)
             return 2
         print(f"OpenAI-compatible harness: http://{args.harness}/v1 (models chaser/<workflow>; key from {args.harness_key_env})")
+    print("Local Pocket Alba voice: configured" if server.voice else "Local Pocket Alba voice: not configured", flush=True)
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, _asked_to_stop)
+    why = "asked to stop"
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         pass
+    except BaseException as exc:
+        why = f"stopped by an error: {type(exc).__name__}"
+        raise
     finally:
         server.server_close()
+        record.stopped(why)
     return 0
 
 
@@ -587,10 +634,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--harness-key-env", default="CHASER_HARNESS_KEY", help="Environment variable holding the harness key (at least 32 characters).")
     serve.set_defaults(func=run_serve_command)
 
-    from chaser_agent.agent_cli import add_agent_commands, add_decide_command
+    from chaser_agent.agent_cli import add_agent_commands, add_decide_command, add_playbooks_command, add_receipts_command
 
     add_agent_commands(subparsers)
     add_decide_command(subparsers)
+    add_receipts_command(subparsers)
+    add_playbooks_command(subparsers)
 
     from chaser_agent.portfolio import add_rank_command
 

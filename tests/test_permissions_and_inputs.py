@@ -155,10 +155,10 @@ def _mail(sender: str, auth: str, body: str = "Please summarise my week") -> ema
 
 
 def test_email_counts_a_sender_only_when_their_server_vouches() -> None:
-    assert channels.sender_vouched(_mail("chase@example.org", "dkim=pass header.d=example.org"), "chase@example.org")
-    assert channels.sender_vouched(_mail("chase@example.org", "spf=pass smtp.mailfrom=chase@example.org"), "chase@example.org")
-    assert not channels.sender_vouched(_mail("chase@example.org", "dkim=pass header.d=attacker.net"), "chase@example.org")
-    assert not channels.sender_vouched(_mail("chase@example.org", "spf=fail smtp.mailfrom=chase@example.org"), "chase@example.org")
+    assert channels.sender_vouched(_mail("chase@example.org", "dkim=pass header.d=example.org"), "chase@example.org", "mx.example.net")
+    assert channels.sender_vouched(_mail("chase@example.org", "spf=pass smtp.mailfrom=chase@example.org"), "chase@example.org", "mx.example.net")
+    assert not channels.sender_vouched(_mail("chase@example.org", "dkim=pass header.d=attacker.net"), "chase@example.org", "mx.example.net")
+    assert not channels.sender_vouched(_mail("chase@example.org", "spf=fail smtp.mailfrom=chase@example.org"), "chase@example.org", "mx.example.net")
 
 
 def test_an_email_approval_must_name_the_request() -> None:

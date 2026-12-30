@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from chaser_agent import chaser_home, cloud_key, setup_checks, setup_thinking, shortcuts
+from chaser_agent import chaser_home, cloud_key, nearby, setup_checks, setup_thinking, shortcuts
 from chaser_agent.overlay import launcher
 
 PREFIX = "/v1/agent/setup"
@@ -31,7 +31,7 @@ def _key_state(runtime: Any) -> dict[str, Any]:
 def overview(runtime: Any, port: int) -> dict[str, Any]:
     settings = chaser_home.load()
     return {
-        "onboarded": bool(settings.get("onboarded_at")), "reviewer": settings.get("reviewer") or "",
+        "onboarded": bool(settings.get("onboarded_at")), "reviewer": settings.get("reviewer") or "", "name_here": "" if settings.get("reviewer") else nearby.your_name(),
         "data_dir": str(runtime.data_dir), "port": port, "key": _key_state(runtime),
         "chaseos_here": chaser_home.detect_chaseos() is not None,
         "shortcuts": shortcuts.overview(settings["shortcuts"], launcher.held_keys()),

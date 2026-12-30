@@ -65,6 +65,34 @@ def test_agent_routes_require_the_token(served) -> None:
     assert _request(server, "POST", "/v1/agent/sessions", body={"message": "hi"})[0] == 401
 
 
+def test_a_field_it_does_not_know_is_refused_before_any_value_is_looked_at(served) -> None:
+    """Callers find out what a service supports by sending a value it must refuse, and reading which reason comes back."""
+    server, token, _ = served
+    for known in ("words_only", "may_pay"):
+        ask = {"message": "hi", known: "not true or false"}
+        assert f"{known} must be true or false" in str(_request(server, "POST", "/v1/agent/sessions", token, ask)[1])
+        assert "Unsupported session fields" in str(_request(server, "POST", "/v1/agent/sessions", token, {**ask, "no_such_field": 1})[1])
+
+
+def test_a_words_only_task_is_asked_for_with_a_plain_true_and_nothing_else(served) -> None:
+    server, token, _ = served
+    status, body, _ = _request(server, "POST", "/v1/agent/sessions", token, {"message": "hi", "reasoner": "scripted", "words_only": True})
+    assert status == 201 and (json.loads(body)["words_only"], json.loads(body)["grants"]) == (True, [])
+    for unclear in ("true", 1, None):   # Never read as "no", which would hand out the workflow's tools.
+        assert _request(server, "POST", "/v1/agent/sessions", token, {"message": "hi", "words_only": unclear})[0] == 400
+
+
+def test_a_task_that_may_not_spend_money_says_so_and_takes_only_true_or_false(served) -> None:
+    server, token, _ = served
+    ask = {"message": "hi", "reasoner": "scripted"}
+    for sent, answered in (({"may_pay": False}, False), ({"may_pay": True}, True), ({}, True)):
+        status, body, _ = _request(server, "POST", "/v1/agent/sessions", token, {**ask, **sent})
+        assert status == 201 and json.loads(body)["may_pay"] is answered
+    for unclear in ("false", 0, None):   # Never read as "yes", which would let it spend.
+        status, body, _ = _request(server, "POST", "/v1/agent/sessions", token, {**ask, "may_pay": unclear})
+        assert status == 400 and "may_pay must be true or false" in str(body)
+
+
 def test_session_runs_over_http_and_its_events_are_readable(served) -> None:
     server, token, runtime = served
     status, body, _ = _request(server, "POST", "/v1/agent/sessions", token, {"message": "Say hello", "reasoner": "scripted"})
@@ -87,19 +115,29 @@ def test_session_fields_outside_the_contract_are_refused(served) -> None:
     assert status == 400
 
 
+def test_a_caller_can_say_what_started_its_task(served) -> None:
+    server, token, runtime = served
+    card = {"kind": "task", "name": "Tidy the harbour notes", "id": "card-12"}
+    status, body, _ = _request(server, "POST", "/v1/agent/sessions", token, {"message": "hi", "reasoner": "scripted", "started_by": card})
+    assert status == 201 and json.loads(body)["started_by"] == card
+    runtime.wait(json.loads(body)["id"])
+    assert _request(server, "POST", "/v1/agent/sessions", token, {"message": "hi", "started_by": {"kind": "boss"}})[0] == 400
+
+
 def test_bridge_round_trip_over_http(served) -> None:
     server, token, runtime = served
+    seat = server.reasoner_token  # Answering as the model uses its own credential.
     _, body, _ = _request(server, "POST", "/v1/agent/sessions", token, {"message": "Say hello", "reasoner": "bridge"})
     session = json.loads(body)
     request = None
     for _ in range(100):
-        _, body, _ = _request(server, "GET", "/v1/agent/reasoner/next", token)
+        _, body, _ = _request(server, "GET", "/v1/agent/reasoner/next", seat)
         request = json.loads(body)["request"]
         if request:
             break
         time.sleep(0.02)
     assert request
-    status, _, _ = _request(server, "POST", "/v1/agent/reasoner/reply", token, {"request_id": request["request_id"], "text": _reply("hi", {"type": "final", "answer": "From the bridge."})})
+    status, _, _ = _request(server, "POST", "/v1/agent/reasoner/reply", seat, {"request_id": request["request_id"], "text": _reply("hi", {"type": "final", "answer": "From the bridge."})})
     assert status == 202
     runtime.wait(session["id"])
     assert runtime.snapshot(session["id"])["final_answer"] == "From the bridge."

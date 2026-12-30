@@ -13,7 +13,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from chaser_agent.agent import acting
 from chaser_agent.agent.events import verify_chain
+from chaser_agent.agent.record import went
+from chaser_agent.agent.visible import visible_text
 from chaser_agent.attention import asked_for
 from chaser_agent.terminal_theme import pad
 
@@ -81,6 +84,9 @@ def waiting_lines(details: list[dict[str, Any]], paint: Callable[[str, str], str
         out.append(f"  {paint('●', 'warn')} {first_line(snap.get('title'))}  {paint('· waiting ' + age(snap.get('updated_at')), 'dim')}")
         if pending.get("kind") == "approval":
             out.append(f"    needs your yes: {paint(first_line(asked_for(pending)), 'head')}  {paint('digest ' + str(pending.get('digest'))[:12] + '…', 'dim')}")
+            out += [f"    {visible_text(note)}" for note in pending.get("notes") or []]
+            if pending.get("warning"):
+                out.append("    " + paint(visible_text(str(pending["warning"])), "warn"))
             out.append(paint(f"    chaser approve {snap['id']}   or   chaser reject {snap['id']}", "teal"))
         else:
             out.append(f"    asks: {pending.get('question')}")
@@ -117,7 +123,17 @@ def receipt(folder: Path) -> dict[str, Any]:
             request = asked.get(data.get("approval_id"), {}).get("data", {})
             approvals.append({"decision": data.get("decision"), "decided_by": data.get("decided_by") or "local_operator",
                               "tool": request.get("tool"), "digest": data.get("digest"), "at": row.get("at"),
-                              "matches_request": data.get("digest") == request.get("digest")})
+                              "matches_request": data.get("digest") == request.get("digest"),
+                              "asked_by": acting.asker_words(data["asked_by"]) if data.get("asked_by") else "",
+                              "after_seconds": data.get("after_seconds"), "went_to": "", "names_matter": bool(data.get("separate_approver")), "call_id": request.get("call_id"), "changed": []})
+        elif row.get("type") == "approval_outdated":
+            for item in approvals:
+                if asked.get(row["data"].get("approval_id"), {}).get("data", {}).get("digest") == item["digest"]:
+                    item["changed"] = [acting.change_words(change) for change in row["data"].get("changed") or []]
+        elif row.get("type") == "tool_started":
+            for item in approvals[-1:]:
+                if item["call_id"] == row["data"].get("call_id"):
+                    item["went_to"] = went(row["data"].get("target"))
     tools: dict[str, int] = {}
     for row in rows:
         if row.get("type") == "tool_started":
@@ -129,7 +145,9 @@ def receipt(folder: Path) -> dict[str, Any]:
             outputs.append({"path": path.relative_to(folder).as_posix(), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
     return {"id": folder.name, "title": session.get("title"), "status": session.get("status"), "chain": chain,
             "started": rows[0]["at"] if rows else None, "ended": rows[-1]["at"] if rows else None,
-            "approvals": approvals, "tools": tools, "outputs": outputs}
+            "approvals": approvals, "unsure": session.get("unsure_calls") and [
+                {key: call[key] for key in ("tool", "words", "to", "check", "state", "call_id")} for call in session["unsure_calls"]] or [],
+            "tools": tools, "outputs": outputs}
 
 
 def receipt_lines(value: dict[str, Any], paint: Callable[[str, str], str]) -> list[str]:
@@ -148,6 +166,17 @@ def receipt_lines(value: dict[str, Any], paint: Callable[[str, str], str]) -> li
         word = paint("yes", "ok") if item["decision"] == "approve" else paint("no ", "fail")
         bound = paint("bound to the request", "dim") if item["matches_request"] else paint("digest differs from the request", "fail")
         out.append(f"    {word}  {str(item['tool']):<24} signed {paint(item['decided_by'], 'head')}  {paint(str(item['digest'])[:12] + '…', 'dim')}  {bound}")
+        about = [f"asked by {item['asked_by']}"] if item["asked_by"] else []
+        about += [f"went to {item['went_to']}"] if item["went_to"] else []
+        about += [f"answered {item['after_seconds']:g} seconds after it was asked"] if item["after_seconds"] is not None else []
+        out += [f"         {visible_text(line)}" for line in about]
+        out += [f"         {paint('stopped just before acting', 'warn')}: {visible_text(line)}" for line in item["changed"]]
+        if item["names_matter"]:
+            out.append(paint(f"         {acting.NAMES_ONLY}", "dim"))
+    unsure = [call for call in value["unsure"] if call["state"] == "unsure"]
+    if unsure:
+        out += ["", paint("  NOT SURE IT WENT", "warn")]
+        out += [f"    {visible_text(call['words'])}. {visible_text(call['check'])} Chaser won't do it again by itself." for call in unsure]
     out += ["", paint("  TOOLS RUN", "dim")]
     import textwrap
 

@@ -140,8 +140,17 @@ def assert_private_runtime_path(path: Path) -> None:
 
 def read_private_control_token(data_dir: Path) -> str:
     """Read a local control credential only after checking both storage ACLs."""
+    return _read_private_token(data_dir, "control-token")
+
+
+def read_private_reasoner_token(data_dir: Path) -> str:
+    """The credential for answering as the model. It opens nothing else."""
+    return _read_private_token(data_dir, "reasoner-token")
+
+
+def _read_private_token(data_dir: Path, name: str) -> str:
     assert_private_runtime_path(data_dir)
-    token_path = data_dir / "control-token"
+    token_path = data_dir / name
     assert_private_runtime_path(token_path)
     token = token_path.read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[0-9a-f]{64}", token):

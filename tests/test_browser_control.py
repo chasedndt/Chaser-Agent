@@ -330,3 +330,77 @@ def test_always_allow_saves_a_rule_and_a_block_beats_a_redirect(tmp_path: Path, 
         assert any(event["type"] == "tool_denied" and event["data"]["reason"] == "site_blocked" for event in events)
     finally:
         runtime.browser.browser.close()
+
+
+# --- A yes to press something covers the page as it was ------------------------------------------------------------
+
+LETTER = """<title>Post</title><form action="/sent" method="post"><label>To <input id="to" value="dana@harbour.example"></label>
+    <label>Message <textarea id="words">The harbour opens at nine.</textarea></label>
+    <label>Password <input type="password" value="hunter2"></label><label>Card number <input value="4111"></label>
+    <button>Send</button></form>"""
+
+
+def _in_page(runtime: AgentRuntime, script: str) -> None:
+    """What the page itself, or the person, does while the request waits."""
+    browser = runtime.browser.browser
+    tab = next(iter(browser._tabs.values()))
+    browser._link.call("Runtime.evaluate", {"expression": script}, tab.session)
+
+
+def _about_to_send(tmp_path: Path, site: Site, more: list[str]) -> tuple[AgentRuntime, dict]:
+    PAGES["/letter"] = LETTER
+    here = f"127.0.0.1:{site.server_port}"
+    runtime = _agent(tmp_path, [reply("open", tool("browser_open", url=f"http://{here}/letter")), reply("send", tool("browser_press", ref="ref:Send")), *more])
+    runtime.browser.rules.set(here, "allow", "Sam")
+    session = runtime.create_session("Send it")
+    runtime.wait(session["id"], 90)
+    return runtime, runtime.snapshot(session["id"])
+
+
+def test_a_recipient_changed_on_the_page_after_the_yes_stops_the_press(tmp_path: Path, site: Site) -> None:
+    runtime, session = _about_to_send(tmp_path, site, [reply("ok", final())])
+    try:
+        sent = site.seen.count("POST /sent")
+        said = " ".join(session["pending"]["notes"])
+        assert session["status"] == "awaiting_approval" and "“Send” on" in said and "/sent" in said
+        assert "hunter2" not in str(session) and "4111" not in str(session)  # what only the person fills in stays out of the request
+        _in_page(runtime, "document.getElementById('to').value = 'someone@else.example'")
+        again = _yes(runtime, session["id"])
+        assert again["status"] == "awaiting_approval" and site.seen.count("POST /sent") == sent
+        assert "dana@harbour.example" in str(again["pending"]["changed"]) and "someone@else.example" in str(again["pending"]["changed"])
+        done = _yes(runtime, session["id"])
+        assert done["status"] == "finished" and site.seen.count("POST /sent") == sent + 1
+    finally:
+        runtime.browser.browser.close()
+
+
+def test_a_browser_that_goes_quiet_after_the_press_is_not_sure_it_went(tmp_path: Path, site: Site) -> None:
+    runtime, session = _about_to_send(tmp_path, site, [reply("ok", final())])
+    browser = runtime.browser.browser
+    try:
+        press = browser._press_at
+
+        def then_lost(*args: object) -> None:
+            press(*args)
+            raise LinkLost("The browser closed.")
+
+        browser._press_at = then_lost
+        done = _yes(runtime, session["id"])
+        finished = [row["data"] for row in runtime.events(session["id"]) if row["type"] == "tool_finished"][-1]
+        assert finished["status"] == "unknown" and done["unsure_calls"][0]["state"] == "unsure"
+    finally:
+        browser.close()
+
+
+def test_a_page_that_could_not_be_pressed_is_only_a_failed_step(tmp_path: Path, site: Site) -> None:
+    from chaser_agent.browser.driver import PageProblem
+
+    runtime, session = _about_to_send(tmp_path, site, [reply("ok", final())])
+    browser = runtime.browser.browser
+    try:
+        browser._find = lambda *_a: (_ for _ in ()).throw(PageProblem("Something is in front of it."))
+        done = _yes(runtime, session["id"])
+        finished = [row["data"] for row in runtime.events(session["id"]) if row["type"] == "tool_finished"][-1]
+        assert finished["status"] == "error" and done["unsure_calls"] == []
+    finally:
+        browser.close()
