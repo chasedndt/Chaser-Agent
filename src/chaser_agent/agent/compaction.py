@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterator
 
 _DIRECTIVE_ROLES = frozenset({"system", "goal", "directive"})
 _RECEIPT_KINDS = frozenset({"tool_result", "approval", "decision", "observation", "human_answer"})
@@ -70,6 +70,26 @@ def _extract_refs_from_text(text: str, out: list[str], seen: set[str]) -> None:
                 out.append(cleaned)
 
 
+def _strings(value: Any) -> Iterator[str]:
+    """Every string in a value, in order, however deep. A string that holds JSON, as saved tool output does, is read as JSON:
+    the quotes and escapes around a path would otherwise hide it or cut it short."""
+    waiting = [value]
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, dict):
+            waiting.extend(part for pair in reversed(item.items()) for part in reversed(pair))
+        elif isinstance(item, (list, tuple)):
+            waiting.extend(reversed(item))
+        elif isinstance(item, str):
+            if item.lstrip()[:1] in ("{", "["):
+                try:
+                    waiting.append(json.loads(item))
+                    continue
+                except (ValueError, RecursionError):
+                    pass
+            yield item
+
+
 def _extract_refs(events: list[dict[str, Any]]) -> list[str]:
     refs: list[str] = []
     seen: set[str] = set()
@@ -101,8 +121,8 @@ def _extract_refs(events: list[dict[str, Any]]) -> list[str]:
                 else:
                     add(val)
 
-        serialized = json.dumps(event, ensure_ascii=False)
-        _extract_refs_from_text(serialized, refs, seen)
+        for text in _strings(event):
+            _extract_refs_from_text(text, refs, seen)
 
     return refs
 
@@ -112,6 +132,11 @@ def _single_line(text: str, limit: int) -> str:
     if len(collapsed) <= limit:
         return collapsed
     return collapsed[: max(0, limit - 3)].rstrip() + "..."
+
+
+def _format_directive(event: dict[str, Any]) -> str:
+    """Every word of it, since a limit is often the last line. Later lines are indented, so none can start a section."""
+    return "- " + "\n  ".join(_extract_text(event).splitlines())
 
 
 def _format_receipt(event: dict[str, Any]) -> str:
@@ -161,7 +186,7 @@ class ContextCompactor:
 
         for event in older_events:
             if _is_directive(event):
-                directives.append(f"- {_single_line(_extract_text(event), 600)}")
+                directives.append(_format_directive(event))
             elif _is_receipt(event):
                 receipts.append(_format_receipt(event))
             else:
