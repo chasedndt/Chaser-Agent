@@ -1336,6 +1336,24 @@
   function aboutTab(body) {
     body.append($('about').content.cloneNode(true));
     body.querySelector('.about-version').textContent = version;
+    const box = el('section', 'newer');
+    body.querySelector('.about-version').closest('h3').after(box);
+    const draw = (found) => {
+      const words = found.newer ? `Chaser ${found.latest} is out. Run the new installer over this one, and your settings stay.` : found.fault ? `${found.fault}. Try again in a while.` : found.latest ? 'You have the newest version.' : 'Not checked yet.';
+      const line = el('p', '', words);
+      const acts = el('div', 'acts');
+      if (found.newer) {
+        const go = el('a', 'control', `Get ${found.latest}`);
+        go.href = found.link;
+        go.target = '_blank';
+        go.rel = 'noopener';
+        acts.append(go);
+      }
+      acts.append(button('link', 'Check now', () => { line.textContent = 'Checking…'; api('/v1/agent/updates', { now: true }).then(draw).catch(report); }),
+        button('link', found.on ? 'Stop checking each day' : 'Check once a day', () => api('/v1/agent/updates', { on: !found.on }).then(draw).catch(report)));
+      box.replaceChildren(line, acts, el('small', 'quiet', 'Chaser asks the public release page. It sends nothing about you or your computer, and never installs anything itself.'));
+    };
+    api('/v1/agent/updates').then(draw).catch(() => {});
     body.append(aboutChaseOS());
   }
 

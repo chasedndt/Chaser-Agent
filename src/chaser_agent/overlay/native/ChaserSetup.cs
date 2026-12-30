@@ -34,7 +34,7 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Chaser Agent")]
 [assembly: AssemblyCompany("ChaseOS Ltd.")]
 [assembly: AssemblyDescription("Installs or removes Chaser")]
-[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.2.1.0")]
 
 namespace Chaser.Setup
 {

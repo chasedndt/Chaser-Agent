@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chaser-agent"
-version = "0.2.0"
+version = "0.2.1"
 description = "Standalone-first governed source review, memory, provenance, and eval harness."
 readme = "README.md"
 requires-python = ">=3.11"

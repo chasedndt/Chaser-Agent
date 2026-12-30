@@ -43,6 +43,7 @@ def leave_reports(home: Path) -> None:
         attention.report("claude-code", f"t{number}", "working", name, now=now - 9 * number - 40)
     attention.report("opencode", "o", "working", "Tidy the invoices", stands_for=86400, now=now - 5 * 3600)
     attention.report("codex", "c", "approval", "Publish the price list?", now=now - 600)
+    (home / "updates.json").write_text(json.dumps({"latest": "9.9.9", "asked": now, "tried": now, "told": "9.9.9", "told_at": 0}), encoding="utf-8")
     (home / "companions").mkdir(parents=True, exist_ok=True)
     attention.computers_file("desk").write_text(json.dumps({"computers": [{"name": "LAPTOP", "heard": now + 60}, {"name": "OLD-BOX", "heard": now - 3 * 3600}]}), encoding="utf-8")
     attention.beat_file("desk").write_text(json.dumps({"source": "desk", "at": now, "every": 600}), encoding="utf-8")
@@ -143,6 +144,12 @@ def run(page: Page, check: Checks, out: Path, feed: Callable[[], dict]) -> None:
     size("full")
     page.shot(out / "settings-wide.png")
     fits("settings, wide")
+    size("panel")
+    page.js("[...document.querySelectorAll('#settings-tabs button')].find(b => /About/.test(b.textContent))?.click()")
+    check("About says a newer version is out and links to it", page.until("(() => { const go = document.querySelector('.newer a'); return go && go.href.endsWith('/releases/tag/v9.9.9') && document.querySelector('.newer').textContent.includes('Chaser 9.9.9 is out'); })()", 20),
+          page.js("document.querySelector('.newer')?.textContent"))
+    page.shot(out / "about.png")
+    fits("about")
     check("no script error", page.js("window.__errors.length === 0"), page.js("window.__errors"))
 
 
