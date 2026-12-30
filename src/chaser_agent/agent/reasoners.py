@@ -21,12 +21,17 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from typing import Any, Protocol
 
 from chaser_agent import key_sender
+from chaser_agent.agent.events import with_io_retry
+from chaser_agent.agent.limits import limit_until, own_words, says_limit, says_used_up, used_up
+from chaser_agent.process_limits import AHEAD, ProcessTree
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BRIDGE_LEASE_SECONDS = 240.0
@@ -38,10 +43,11 @@ _HARNESS_NAMES = {"CLAUDECODE"}
 class ReasonerUnavailable(RuntimeError):
     """The route cannot answer right now. The turn stops and says so."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, until: str | None = None) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+        self.until = until  # When a used-up allowance comes back, in UTC, if the provider said.
 
 
 @dataclass(frozen=True)
@@ -69,6 +75,11 @@ class Reasoner(Protocol):
     def status(self) -> dict[str, Any]: ...
 
 
+# On a busy computer the sign-in check can time out. That isn't a no: treated as one, a job left the person's own plan for a
+# route that costs money. Asking the model itself says for certain.
+TOO_SLOW_TO_SAY = "This computer was too busy to check its sign-in, so the first task will show whether it works."
+
+
 def _run_cancellable(command: list[str], *, stdin: str, timeout: float, cancel: Event, env: dict[str, str] | None = None, cwd: str | None = None) -> tuple[int, str]:
     code, stdout, _ = _run_capturing(command, stdin=stdin, timeout=timeout, cancel=cancel, env=env, cwd=cwd, keep_stderr=False)
     return code, stdout
@@ -79,8 +90,10 @@ def _run_capturing(command: list[str], *, stdin: str, timeout: float, cancel: Ev
     """As _run_cancellable, also keeping stderr so a route can tell a used-up allowance from a fault. Never logged."""
     process = subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if keep_stderr else subprocess.DEVNULL,
-        encoding="utf-8", errors="replace", env=env, cwd=cwd, creationflags=NO_WINDOW,
+        encoding="utf-8", errors="replace", env=env, cwd=cwd, creationflags=NO_WINDOW | AHEAD, start_new_session=os.name != "nt",
     )
+    # A plan's program starts helpers of its own. Ending only the program would leave them running and holding its files.
+    tree = ProcessTree(process)
     result: dict[str, str] = {}
 
     def communicate() -> None:
@@ -89,23 +102,43 @@ def _run_capturing(command: list[str], *, stdin: str, timeout: float, cancel: Ev
     worker = threading.Thread(target=communicate, daemon=True)
     worker.start()
     deadline = time.monotonic() + timeout
-    while worker.is_alive():
-        worker.join(0.25)
-        if cancel.is_set() or time.monotonic() > deadline:
-            process.kill()
-            worker.join(5)
-            if cancel.is_set():
-                raise ReasonerUnavailable("cancelled", "the operator cancelled this turn")
-            raise ReasonerUnavailable("timeout", f"no reply within {int(timeout)} seconds")
+    try:
+        while worker.is_alive():
+            worker.join(0.25)
+            if cancel.is_set() or time.monotonic() > deadline:
+                tree.end()
+                worker.join(5)
+                if cancel.is_set():
+                    raise ReasonerUnavailable("cancelled", "the operator cancelled this turn")
+                raise ReasonerUnavailable("timeout", f"no reply within {int(timeout)} seconds")
+    finally:
+        tree.close()
     return process.returncode, result.get("stdout") or "", result.get("stderr") or ""
 
 
-# How the plan programs say an allowance is used up. Matched to classify the stop, never stored or shown.
-_LIMIT_WORDS = re.compile(r"usage limit|limit reached|rate limit|too many requests|\b429\b|quota|out of credits|hit your limit", re.IGNORECASE)
+@contextmanager
+def _scratch(prefix: str) -> Iterator[Path]:
+    """A temporary folder for one call. A scanner can hold a file for a moment afterwards, and that must not lose the answer already read from it."""
+    folder = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        yield folder
+    finally:
+        for wait in (0.0, 0.2, 1.0, 3.0):
+            time.sleep(wait)
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                break
 
 
-def says_limit(text: str) -> bool:
-    return bool(_LIMIT_WORDS.search(text or ""))
+# Claude Code reads "@" before a path as "attach this file", even with every tool off, and puts the file's text in the
+# question. The transcript holds mail and pages other people wrote, so nothing in it may open a file. An invisible joiner
+# after the "@" leaves the words readable and stops that. An email address is not one of these and is left alone.
+_JOINER = "\u2060"
+_ATTACHES = re.compile(r"(?<![\w/])@(?=\S)")
+
+
+def attaches_nothing(text: str) -> str:
+    return _ATTACHES.sub("@" + _JOINER, text)
 
 
 class ClaudeCliReasoner:
@@ -134,9 +167,11 @@ class ClaudeCliReasoner:
         try:
             done = subprocess.run(
                 [self.executable, "auth", "status"], capture_output=True, encoding="utf-8", errors="replace",
-                timeout=20, env=self._environment(), creationflags=NO_WINDOW,
+                timeout=20, env=self._environment(), creationflags=NO_WINDOW | AHEAD,
             )
             logged_in = bool(json.loads(done.stdout).get("loggedIn"))
+        except subprocess.TimeoutExpired:
+            return {"id": self.reasoner_id, "label": self.label, "available": True, "model": self.model, "reason": TOO_SLOW_TO_SAY}
         except (OSError, ValueError, subprocess.SubprocessError):
             logged_in = False
         return {
@@ -148,8 +183,8 @@ class ClaudeCliReasoner:
         if not self.executable:
             raise ReasonerUnavailable("not_installed", "claude CLI is not installed")
         started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="chaser-reasoner-") as folder:
-            prompt_file = Path(folder) / "system.txt"
+        with _scratch("chaser-reasoner-") as folder:
+            prompt_file = folder / "system.txt"
             prompt_file.write_text(system, encoding="utf-8")
             code, stdout = _run_cancellable(
                 [
@@ -157,7 +192,7 @@ class ClaudeCliReasoner:
                     "--strict-mcp-config", "--setting-sources", "", "--model", self.model,
                     "--system-prompt-file", str(prompt_file),
                 ],
-                stdin=transcript, timeout=timeout, cancel=cancel, env=self._environment(), cwd=folder,
+                stdin=attaches_nothing(transcript), timeout=timeout, cancel=cancel, env=self._environment(), cwd=str(folder),
             )
         try:
             value = json.loads(stdout)
@@ -166,10 +201,14 @@ class ClaudeCliReasoner:
         text = value.get("result")
         if value.get("is_error") or not isinstance(text, str) or not text.strip():
             detail = str(text or value.get("terminal_reason") or "error")[:300]
+            if says_used_up(detail):
+                until = limit_until(detail)
+                raise ReasonerUnavailable("plan_limit", used_up("Claude plan", until), until=until)
             if says_limit(detail):
-                raise ReasonerUnavailable("plan_limit", "The Claude plan's usage limit is reached.")
+                raise ReasonerUnavailable("rate_limited", "Claude is limiting requests right now.")
             raise ReasonerUnavailable("route_error", detail)
-        return ReasonerReply(text, self.reasoner_id, self.model, round(time.monotonic() - started, 3))
+        # What it quotes back goes into drafts and files, so the joiner comes out again.
+        return ReasonerReply(text.replace("@" + _JOINER, "@"), self.reasoner_id, self.model, round(time.monotonic() - started, 3))
 
 
 class HermesTextReasoner:
@@ -198,8 +237,9 @@ class HermesTextReasoner:
             raise ReasonerUnavailable("bad_output", f"Hermes text route exit {code} returned no JSON") from exc
         if not value.get("ok"):
             kind = value.get("error_type") or value.get("error")
-            hint = " This usually means its subscription's usage limit was reached." if kind == "AuthError" else ""
-            raise ReasonerUnavailable("route_error", f"Hermes could not answer ({kind}).{hint}")
+            if kind == "AuthError":
+                raise ReasonerUnavailable("not_authorised", f"Hermes could not answer ({kind}). This usually means its subscription's usage limit was reached.")
+            raise ReasonerUnavailable("route_error", f"Hermes could not answer ({kind}).")
         return value
 
     def status(self) -> dict[str, Any]:
@@ -559,6 +599,7 @@ class ReserveChain:
     def complete(self, system: str, transcript: str, *, timeout: float, cancel: Event, images: list[Path] | None = None) -> ReasonerReply:
         tried: list[str] = []
         last: ReasonerUnavailable | None = None
+        stops: list[ReasonerUnavailable] = []
         for route in [self.main, *self.reserves]:
             if cancel.is_set():
                 raise ReasonerUnavailable("cancelled", "the operator cancelled this turn")
@@ -582,11 +623,19 @@ class ReserveChain:
                     raise
                 tried.append(f"{route.label}: {exc.message}"[:200])
                 last = exc
+                stops.append(exc)
                 continue
             from dataclasses import replace
 
             return replace(reply, fallbacks=tuple(tried) or None, answered_by=route)
-        raise ReasonerUnavailable(last.code if last else "no_route", "Every route failed. " + " | ".join(tried))
+        # The loop remembers a used-up plan and stops asking. The chain is only used up when every one that was asked is,
+        # and it comes back with the first of them.
+        until = None
+        if last is not None and last.code == "plan_limit":
+            last = next((stop for stop in stops if stop.code != "plan_limit"), last)
+            if last.code == "plan_limit" and all(stop.until for stop in stops):
+                until = min(str(stop.until) for stop in stops)
+        raise ReasonerUnavailable(last.code if last else "no_route", "Every route failed. " + " | ".join(tried), until=until)
 
 
 def _gateway_said(value: Any) -> str:
@@ -663,6 +712,14 @@ _CODEX_FLAGS = [
     "-c", "features.browser_use=false", "-c", "features.in_app_browser=false", "-c", "features.hooks=false",
     "-c", "features.skip_host_skill_discovery=true", "-c", "features.image_generation=false",
 ]
+# What else Codex says when it can't answer and trying again won't help, and what the person can do about it.
+_CODEX_SAYS = (
+    (re.compile(r"not logged in|(?:log|sign) ?in again|refresh token|\b401\b|unauthorized", re.IGNORECASE),
+     "sign_in_required", "Codex needs you to sign in to ChatGPT again. Run: codex login"),
+    (re.compile(r"newer version of codex", re.IGNORECASE), "update_required", "This model needs a newer Codex. Update Codex, or choose another model."),
+    (re.compile(r"model\b.{0,80}(?:not supported|not found|does not exist|not available)", re.IGNORECASE),
+     "model_unavailable", "Your ChatGPT plan can't use this model. Choose another one."),
+)
 _CODEX_PACKAGES = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
 
 
@@ -728,6 +785,11 @@ class CodexPlanReasoner:
         self._status: dict[str, Any] | None = None
         self._status_at = 0.0
 
+    @property
+    def limit_key(self) -> str:
+        """Each model can have an allowance of its own, so a used-up one doesn't close the others."""
+        return f"codex:{self.model or 'default'}"
+
     @classmethod
     def from_environment(cls, environ: dict[str, str] | None = None) -> "CodexPlanReasoner":
         environ = os.environ if environ is None else environ
@@ -750,7 +812,7 @@ class CodexPlanReasoner:
         else:
             try:
                 done = subprocess.run([*self.command, "login", "status"], capture_output=True, encoding="utf-8", errors="replace",
-                                      timeout=45, env=self._environment(), creationflags=NO_WINDOW)
+                                      timeout=45, env=self._environment(), creationflags=NO_WINDOW | AHEAD)
                 said = (done.stdout + done.stderr).lower()
                 if done.returncode == 0 and "chatgpt" in said:
                     state.update(available=True, reason=None)
@@ -758,6 +820,8 @@ class CodexPlanReasoner:
                     state.update(available=False, reason="Codex is signed in with an API key, not a ChatGPT plan.")
                 else:
                     state.update(available=False, reason="Codex is not signed in with ChatGPT. Run: codex login")
+            except subprocess.TimeoutExpired:
+                state.update(available=True, reason=TOO_SLOW_TO_SAY)
             except (OSError, subprocess.SubprocessError):
                 state.update(available=False, reason="Codex could not be asked whether it is signed in.")
         self._status, self._status_at = state, time.monotonic()
@@ -767,21 +831,167 @@ class CodexPlanReasoner:
         if not self.command:
             raise ReasonerUnavailable("not_installed", "Codex is not installed")
         started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="chaser-codex-") as folder:
-            output = Path(folder) / "answer.txt"
+        prompt = system + "\n\nReturn only the requested reply. Use no native tools.\n\n" + transcript
+        with _scratch("chaser-codex-") as folder:
+            output = folder / "answer.txt"
             model = ["--model", self.model] if self.model else []
             code, stdout, stderr = _run_capturing(
                 [*self.command, *_CODEX_FLAGS, *model, "--output-last-message", str(output), "-"],
-                stdin=system + "\n\nReturn only the requested reply. Use no native tools.\n\n" + transcript,
-                timeout=timeout, cancel=cancel, env=self._environment(), cwd=folder,
+                stdin=prompt, timeout=timeout, cancel=cancel, env=self._environment(), cwd=str(folder),
             )
-            text = output.read_text(encoding="utf-8").strip() if output.is_file() else ""
+            text = with_io_retry(lambda: output.read_text(encoding="utf-8")).strip() if output.is_file() else ""
         if code or not text:
-            # Codex's own words are only classified here; they're never stored, so nothing it prints reaches a receipt.
-            if says_limit(stdout + "\n" + stderr):
-                raise ReasonerUnavailable("plan_limit", "The ChatGPT plan's usage limit is reached.")
-            raise ReasonerUnavailable("route_error", f"Codex could not answer (exit {code}). Check its ChatGPT sign-in and model access.")
+            raise self._why(code, own_words(stdout + "\n" + stderr, prompt))
         return ReasonerReply(text, self.reasoner_id, self.model or "codex-default", round(time.monotonic() - started, 3))
+
+    @staticmethod
+    def _why(code: int, said: str) -> ReasonerUnavailable:
+        """Codex's own words are only classified here; they're never stored, so nothing it prints reaches a receipt."""
+        if says_used_up(said):
+            until = limit_until(said)
+            return ReasonerUnavailable("plan_limit", used_up("ChatGPT plan", until), until=until)
+        if says_limit(said):
+            return ReasonerUnavailable("rate_limited", "ChatGPT is limiting requests right now.")
+        for words, kind, message in _CODEX_SAYS:
+            if words.search(said):
+                return ReasonerUnavailable(kind, message)
+        if not code:
+            return ReasonerUnavailable("empty_reply", "Codex returned no answer.")
+        return ReasonerUnavailable("route_error", f"Codex could not answer (exit {code}). Check its ChatGPT sign-in and model access.")
+
+
+ANTIGRAVITY_EXECUTABLE_ENV = "CHASER_ANTIGRAVITY_EXECUTABLE"
+ANTIGRAVITY_MODEL_ENV = "CHASER_ANTIGRAVITY_MODEL"
+_ANTIGRAVITY_HIDDEN = frozenset({"GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", API_KEY_ENV, CLOUD_KEY_ENV})
+# Plan mode and sandbox alone are not enough to stop native tools; refuse every tool and MCP server through session settings.
+_ANTIGRAVITY_DENY_TOOLS = json.dumps({
+    "permissions": {"deny": ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]}
+})
+_ANTIGRAVITY_SAYS = (
+    (re.compile(r"not (?:logged|signed) in|(?:log|sign) ?in again|unauthenticated|\b401\b|unauthorized", re.IGNORECASE),
+     "sign_in_required", "Antigravity needs you to sign in again."),
+    (re.compile(r"model\b.{0,80}(?:not supported|not found|does not exist|not available)", re.IGNORECASE),
+     "model_unavailable", "Your Google AI plan can't use this model. Choose another one."),
+)
+
+
+def find_antigravity() -> str | None:
+    """The Antigravity CLI (agy) to run: explicit env override, PATH, or standard user install locations."""
+    explicit = os.environ.get(ANTIGRAVITY_EXECUTABLE_ENV)
+    if explicit and Path(explicit).is_file():
+        return explicit
+    found = shutil.which("agy")
+    if found:
+        return found
+    home = Path.home()
+    local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData/Local")
+    for candidate in (local / "agy/bin/agy.exe", home / ".local/bin/agy.exe", home / ".local/bin/agy"):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+class AntigravityPlanReasoner:
+    """The person's own Google AI plan, through Antigravity CLI (`agy`) on this computer, with every native tool denied.
+
+    Antigravity keeps its own sign-in. This route never reads, copies or sends credentials: it sends the prompt on stdin
+    with API keys stripped from its environment and native tools/MCP denied via session settings.
+    When the plan's limit is reached it reports `plan_limit`, and the route ladder hands off to the next tier.
+    """
+
+    reasoner_id = "antigravity-plan"
+    label = "Google AI plan (Antigravity sign-in)"
+    route_kind = "plan"
+    provider = "google"
+    max_context_chars = 110_000
+
+    def __init__(self, model: str = "", command: list[str] | None = None, *, state_dir: Path | None = None) -> None:
+        self.model = model or None
+        if command is None:
+            executable = find_antigravity()
+            command = [executable] if executable else []
+        self.command = list(command)
+        self._state_dir = state_dir
+
+    @property
+    def limit_key(self) -> str:
+        """Each model can have an allowance of its own, so a used-up one doesn't close the others."""
+        return f"antigravity:{self.model or 'default'}"
+
+    @classmethod
+    def from_environment(cls, environ: dict[str, str] | None = None) -> "AntigravityPlanReasoner":
+        environ = os.environ if environ is None else environ
+        return cls(model=environ.get(ANTIGRAVITY_MODEL_ENV, ""))
+
+    @staticmethod
+    def _environment() -> dict[str, str]:
+        from chaser_agent.model_providers import CATALOGUE
+
+        hidden = _ANTIGRAVITY_HIDDEN | {p.key_env for p in CATALOGUE if p.key_env}
+        return {key: value for key, value in os.environ.items()
+                if key.upper() not in hidden and key not in _HARNESS_NAMES and not key.startswith(_HARNESS_PREFIXES)}
+
+    def status(self) -> dict[str, Any]:
+        state: dict[str, Any] = {"id": self.reasoner_id, "label": self.label, "model": self.model}
+        if not self.command or not Path(self.command[0]).is_file():
+            state.update(available=False, reason="Antigravity CLI (agy) is not installed.")
+            return state
+        agy_dir = self._state_dir if self._state_dir is not None else (Path.home() / ".gemini" / "antigravity")
+        signed_in = agy_dir.is_dir() and ((agy_dir / "installation_id").is_file() or (agy_dir / "antigravity_state.pbtxt").is_file())
+        if signed_in:
+            state.update(available=True, reason=None)
+        else:
+            state.update(available=False, reason="Antigravity is not signed in on this computer. Sign in via the Antigravity app.")
+        return state
+
+    def complete(self, system: str, transcript: str, *, timeout: float, cancel: Event) -> ReasonerReply:
+        if not self.command:
+            raise ReasonerUnavailable("not_installed", "Antigravity CLI (agy) is not installed")
+        started = time.monotonic()
+        prompt = system + "\n\nReturn only the requested JSON reply. Use no native tools.\n\n" + attaches_nothing(transcript)
+        model_args = ["--model", self.model] if self.model else []
+        with _scratch("chaser-agy-") as folder:
+            code, stdout, stderr = _run_capturing(
+                [
+                    *self.command, "--input-format", "text", "--output-format", "json",
+                    "--disable-slash-commands", "--settings", _ANTIGRAVITY_DENY_TOOLS, *model_args,
+                ],
+                stdin=prompt, timeout=timeout, cancel=cancel, env=self._environment(), cwd=str(folder),
+            )
+        value: dict[str, Any] = {}
+        for candidate in (stdout, *reversed(stdout.splitlines())):
+            candidate = candidate.strip()
+            if candidate.startswith("{"):
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, dict):
+                        value = parsed
+                        break
+                except ValueError:
+                    continue
+        text = str(value.get("response") or "").strip() if value else ""
+        ok = code == 0 and bool(text) and (value.get("status") in (None, "SUCCESS"))
+        if not ok:
+            combined = stdout + "\n" + stderr + "\n" + str(value.get("error") or "")
+            raise self._why(code, own_words(combined, prompt))
+        cleaned = text.replace("@" + _JOINER, "@").replace("@\\u2060", "@")
+        return ReasonerReply(cleaned, self.reasoner_id, self.model or "antigravity-default",
+                             round(time.monotonic() - started, 3))
+
+    @staticmethod
+    def _why(code: int, said: str) -> ReasonerUnavailable:
+        """Antigravity's own words are only classified here; they're never stored, so nothing it prints reaches a receipt."""
+        if says_used_up(said):
+            until = limit_until(said)
+            return ReasonerUnavailable("plan_limit", used_up("Google AI plan", until), until=until)
+        if says_limit(said):
+            return ReasonerUnavailable("rate_limited", "Google AI is limiting requests right now.")
+        for words, kind, message in _ANTIGRAVITY_SAYS:
+            if words.search(said):
+                return ReasonerUnavailable(kind, message)
+        if not code:
+            return ReasonerUnavailable("empty_reply", "Antigravity returned no answer.")
+        return ReasonerUnavailable("route_error", f"Antigravity could not answer (exit {code}). Check Antigravity sign-in and quota.")
 
 
 def _count(value: Any) -> int | None:

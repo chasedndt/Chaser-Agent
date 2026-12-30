@@ -182,6 +182,28 @@
     return { chosen: tidy(found.label, 60) };
   }
 
+  // What a press on one of these would take with it: every filled-in thing in its form, or on the whole page when it has no form.
+  // Whole values leave the page only to be hashed. A password's never does.
+  function filled(ref) {
+    const kept = refs.get(ref);
+    if (!kept || !kept.el.isConnected) return { problem: 'gone' };
+    const { el } = kept;
+    const form = el.form || el.closest('form');
+    const boxes = new Set((form || document).querySelectorAll('input,select,textarea,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"]'));
+    if (form) for (const box of form.elements) boxes.add(box);
+    else for (const { el: read } of refs.values()) if (read.isConnected) boxes.add(read);
+    const fields = [];
+    for (const box of boxes) {
+      if (box === el || box.type === 'hidden' || !shown(box, false)) continue;
+      const row = describe(box);
+      if (!['field', 'choice', 'tick', 'file'].includes(row.kind)) continue;
+      const all = row.kind === 'tick' ? (row.on ? 'on' : '') : row.kind === 'file' ? [...box.files].map((file) => `${file.name} ${file.size} ${file.lastModified}`).join('\n') : box.isContentEditable ? box.innerText : 'value' in box ? box.value : '';
+      if (all && all.trim()) fields.push({ kind: row.kind, name: row.name, autocomplete: row.autocomplete || '', all });
+    }
+    const submits = form && (el.type === 'submit' || el.type === 'image' || describe(el).kind === 'field');
+    return { url: location.href, name: kept.name, to: submits ? new URL((el.hasAttribute('formaction') ? el : form).getAttribute(el.hasAttribute('formaction') ? 'formaction' : 'action') || '', document.baseURI).href : '', fields };
+  }
+
   function scroll(where) {
     const step = innerHeight * 0.85;
     if (where === 'top') scrollTo({ top: 0, behavior: 'instant' });
@@ -214,6 +236,6 @@
   addEventListener('pointerdown', person, true);
   addEventListener('keydown', person, true);
 
-  globalThis.chaser = { read, locate, selectAll, choose, scroll, mark, hands: (on) => { acting = on; return true; }, size: () => (document.body ? document.body.getElementsByTagName('*').length : 0), state: () => document.readyState };
+  globalThis.chaser = { read, locate, selectAll, choose, filled, scroll, mark, hands: (on) => { acting = on; return true; }, size: () => (document.body ? document.body.getElementsByTagName('*').length : 0), state: () => document.readyState };
   tell('ready');
 })();

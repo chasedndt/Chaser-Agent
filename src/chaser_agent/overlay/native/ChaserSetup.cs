@@ -34,7 +34,7 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Chaser Agent")]
 [assembly: AssemblyCompany("ChaseOS Ltd.")]
 [assembly: AssemblyDescription("Installs or removes Chaser")]
-[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
 
 namespace Chaser.Setup
 {
@@ -416,7 +416,7 @@ namespace Chaser.Setup
         void Installed()
         {
             Result = 0;
-            if (Work.HasWebView()) Say("Chaser is ready", "It opens at the top right of your screen and stays with you in every app.\r\n\r\nHold Ctrl+Alt+Shift+Space to talk to it. You'll find it in the Start menu too.", "Open Chaser", "Close", delegate { if (!ask.NoOpen) Work.Open(ask.Folder); Close(); });
+            if (Work.HasWebView()) Say("Chaser is ready", "It opens at the top right of your screen and stays with you in every app.\r\n\r\nHold Ctrl and the Windows key to talk to it. You'll find it in the Start menu too.", "Open Chaser", "Close", delegate { if (!ask.NoOpen) Work.Open(ask.Folder); Close(); });
             else Say("One more thing", "Chaser needs Microsoft Edge WebView2, a free part of Windows that isn't on this computer yet. Get it from Microsoft, then open Chaser from the Start menu.", "Get it from Microsoft", "Close",
                 delegate { Process.Start(new ProcessStartInfo("https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true }); });
         }

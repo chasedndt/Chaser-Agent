@@ -7,6 +7,7 @@ Stand-in routes and a local stand-in gateway prove the rules, not model quality.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -200,6 +201,7 @@ def test_a_fallback_only_moves_to_a_later_tier() -> None:
 
 def runtime_with(tmp_path: Path, *rows: Route, workflow: WorkflowSpec | None = None) -> AgentRuntime:
     runtime = AgentRuntime(tmp_path, toolbox=Toolbox(), reasoners=list(rows))
+    runtime.retry_waits = ()  # Trying again has its own tests, in test_route_recovery.py.
     runtime.add_workflow(workflow or WorkflowSpec("general", "General", "Help.", frozenset()))
     return runtime
 
@@ -286,6 +288,29 @@ def test_a_client_workflow_cannot_be_run_as_the_owners_own_work(tmp_path: Path) 
     assert runtime.snapshot(snapshot["id"])["route"]["reasoner"] == "chaseos-cloud"
 
 
+def test_work_refused_because_of_one_phrase_says_which_and_how_to_choose(tmp_path: Path) -> None:
+    plan = codex()
+    runtime = runtime_with(tmp_path, plan)
+    runtime.add_workflow(WorkflowSpec("desk", "Client reviews", "Review.", frozenset(), triggers=("invoice", "sort the"), work_for="client"))
+    mine = "Round 12 of my own experiment. " * 200 + "Now sort the notes above."
+
+    def ask(**chosen) -> dict:
+        snapshot = runtime.create_session(mine, reasoner_id="codex-plan", job={"work_for": "owner", "interactive": True}, **chosen)
+        runtime.wait(snapshot["id"], 120)
+        return runtime.snapshot(snapshot["id"])
+
+    guessed = ask()
+    # The guess still keeps the plan off it: only the reason is new.
+    assert (guessed["status"], guessed["job"]["work_for"], guessed["stopped"]["code"], plan.calls) == ("failed", "client", "plan_not_for_client_work", 0)
+    assert guessed["error"].endswith('It was taken for "Client reviews" because the message says "sort the".'
+                                     f" If that is wrong, ask again and name the workflow: --workflow {runtime.default_workflow}.")
+    events = runtime.events(guessed["id"])
+    assert of(events, "session_created")[0]["picked_by"] == "sort the" and of(events, "route_refused")[0]["message"] == guessed["error"]
+    named = ask(workflow_id="desk")
+    assert named["status"] == "failed" and "because the message says" not in named["error"]
+    assert ask(workflow_id=runtime.default_workflow)["status"] == "finished" and plan.calls == 1
+
+
 def test_a_hosted_service_never_uses_a_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CHASER_AGENT_MACHINE", "hosted")
     snapshot, _ = run(runtime_with(tmp_path, codex(), cloud()), job={"interactive": True})
@@ -323,11 +348,11 @@ def test_codex_signed_in_with_an_api_key_is_not_a_plan(monkeypatch: pytest.Monke
 def test_codex_at_its_limit_says_so_without_repeating_anything_codex_printed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FAKE_CODEX_MODE", "limit")
     with pytest.raises(ReasonerUnavailable) as stopped:
-        CodexPlanReasoner(command=FAKE_CODEX).complete("R", "T", timeout=30, cancel=Event())
+        CodexPlanReasoner(command=FAKE_CODEX).complete("R", "T", timeout=300, cancel=Event())
     assert stopped.value.code == "plan_limit" and SECRET not in str(stopped.value)
     monkeypatch.setenv("FAKE_CODEX_MODE", "broken")
     with pytest.raises(ReasonerUnavailable) as broken:
-        CodexPlanReasoner(command=FAKE_CODEX).complete("R", "T", timeout=30, cancel=Event())
+        CodexPlanReasoner(command=FAKE_CODEX).complete("R", "T", timeout=300, cancel=Event())
     assert broken.value.code == "route_error" and SECRET not in str(broken.value)
 
 
@@ -467,7 +492,9 @@ def test_build_runtime_lays_out_the_ladder_and_takes_the_keys_out_of_the_environ
     import os
 
     _, _, runtime, _ = service
-    assert [r.reasoner_id for r in routes.ladder(runtime.reasoners.values())] == ["codex-plan", "claude-cli", "own-api-key", "chaseos-cloud"]
+    assert [r.reasoner_id for r in routes.ladder(runtime.reasoners.values())] == [
+        "codex-plan", "antigravity-plan", "claude-cli", "own-api-key", "chaseos-cloud",
+    ]
     assert CLOUD_KEY_ENV not in os.environ
 
 
@@ -497,6 +524,178 @@ def test_the_cli_runs_own_headless_work_on_the_plan_until_its_limit_then_on_clou
     printed = capsys.readouterr().out
     assert "[route] codex-plan stopped (plan_limit), so chaseos-cloud took over · chaseos_cloud" in printed
     assert SECRET not in printed and len(gateway.requests) == 1
+
+
+def test_a_question_needs_no_settings_once_it_has_been_set_up(service, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from chaser_agent.cli import main
+
+    data_dir, port, _, _ = service
+    home = data_dir / "home"
+    home.mkdir()
+    (home / "settings.json").write_text(json.dumps({"data_dir": str(data_dir), "port": port}), encoding="utf-8")
+    monkeypatch.delenv("CHASER_AGENT_DATA_DIR", raising=False)
+    monkeypatch.setenv("CHASER_AGENT_HOME", str(home))
+    monkeypatch.setenv("FAKE_CODEX_MODE", "ok")
+    assert main(["ask", "Sort my notes."]) == 0
+    assert "[finished]" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("saved", "says"), [
+    (None, "Chaser Agent's private folder isn't known here. Add --data-dir <folder>"),
+    ("not json", "Chaser Agent's private folder isn't known here."),
+    ({"data_dir": 7}, "Chaser Agent's private folder isn't known here."),
+    ({"data_dir": "never-started"}, "yet. Start it, then try again."),
+    ({"data_dir": "stopped", "port": 1}, "Chaser Agent isn't running (nothing answered on port 1). Start it, then ask again."),
+])
+def test_a_question_that_cant_be_asked_says_so_in_one_plain_line(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, saved, says: str) -> None:
+    from chaser_agent import agent_cli
+    from chaser_agent.cli import main
+
+    (tmp_path / "stopped").mkdir()
+    (tmp_path / "stopped" / "control-token").write_text("a-token", encoding="ascii")
+    if isinstance(saved, dict) and isinstance(saved["data_dir"], str):
+        saved = {**saved, "data_dir": str(tmp_path / saved["data_dir"])}
+    monkeypatch.setattr(agent_cli, "read_private_control_token", lambda _folder: "a-token")
+    monkeypatch.delenv("CHASER_AGENT_DATA_DIR", raising=False)
+    monkeypatch.setenv("CHASER_AGENT_HOME", str(tmp_path))
+    if saved is not None:
+        (tmp_path / "settings.json").write_text(saved if isinstance(saved, str) else json.dumps(saved), encoding="utf-8")
+    assert main(["ask", "What is waiting for me?"]) == 2
+    printed = capsys.readouterr()
+    assert says in printed.err and "Traceback" not in printed.err and len(printed.err.strip().splitlines()) == 1 and not printed.out
+
+
+class Terminal:
+    """`ask` against a stand-in service whose task moves on by one state after every look."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *states: tuple[int, str, list[dict]], pending: dict | None = None, stopped: dict | None = None) -> None:
+        from chaser_agent import agent_cli
+
+        self.states, self.pending, self.stopped, self.sent = list(states), pending, stopped, []
+        monkeypatch.setattr(agent_cli, "_call", self.call)
+        monkeypatch.setattr(agent_cli.time, "sleep", lambda _seconds: None)
+
+    def call(self, _args: object, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        if method == "POST":
+            self.sent.append((path, body))
+            return 202 if "sessions/" in path else 201, {"id": "as-1", "workflow": "general", "events": 1}
+        code, status, events = self.states[0]
+        if len(self.states) > 1:
+            self.states.pop(0)
+        after = int(path.partition("after=")[2] or 0)
+        return code, {"events": [row for row in events if row["seq"] > after]} if "/events" in path else {"status": status, "pending": self.pending, "stopped": self.stopped}
+
+
+ENDED = [{"seq": 1, "type": "turn_finished", "data": {"status": "finished", "answer": "Three notes."}}]
+
+
+def test_a_task_that_ends_between_two_looks_still_shows_its_answer(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from chaser_agent.cli import main
+
+    for looks in (1, 2, 3):
+        Terminal(monkeypatch, *[(200, "reasoning", [])] * looks, (200, "finished", ENDED))
+        assert main(["ask", "Sort my notes."]) == 0
+        assert "[finished] Three notes." in capsys.readouterr().out
+
+
+def test_a_service_that_comes_back_is_followed_and_one_that_does_not_is_explained(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from chaser_agent import agent_cli
+    from chaser_agent.cli import main
+
+    Terminal(monkeypatch, (200, "reasoning", []), (503, "", []), (503, "", []), (503, "", []), (200, "finished", ENDED))
+    assert main(["ask", "Sort my notes."]) == 0 and "Three notes." in capsys.readouterr().out
+    monkeypatch.setattr(agent_cli, "GIVE_UP_SECONDS", 0.0)
+    Terminal(monkeypatch, (503, "", []))
+    assert main(["ask", "Sort my notes."]) == 2
+    said = capsys.readouterr().err
+    assert "Chaser Agent stopped answering. What it had done is saved." in said and "--session as-1" in said and len(said.strip().splitlines()) == 1
+
+
+def test_words_only_is_sent_never_dropped_and_not_for_a_task_already_started(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from chaser_agent import agent_cli
+    from chaser_agent.cli import main
+
+    terminal = Terminal(monkeypatch, (200, "finished", ENDED))
+    assert main(["ask", "--words-only", "Sort my notes."]) == 0 and [body.get("words_only") for _, body in terminal.sent] == [True]
+    assert main(["ask", "--words-only", "--session", "as-1", "Carry on"]) == 2 and "when a task starts" in capsys.readouterr().err
+
+    asked = []   # An older service doesn't know the field. It must be refused, not tried again with every tool.
+    monkeypatch.setenv("CHASER_STARTED_BY", '{"kind": "agent", "name": "Another agent"}')
+    monkeypatch.setattr(agent_cli, "_call", lambda args, method, path, body=None: asked.append(dict(body)) or (400, {"error": {"code": "invalid_request", "message": "Unsupported session fields"}}))
+    assert main(["ask", "--words-only", "Sort my notes."]) == 2 and [body["words_only"] for body in asked] == [True, True]
+
+
+def test_a_command_says_which_agent_ran_it_and_an_older_service_is_asked_without_that(monkeypatch: pytest.MonkeyPatch) -> None:
+    from chaser_agent import agent_cli
+    from chaser_agent.cli import main
+
+    starter = {"kind": "agent", "name": "Another agent", "id": "other-0123"}
+    for given, sent in ((json.dumps(starter), starter), ("", None), ("not json", None), ('{"kind": "boss"}', None)):
+        monkeypatch.setenv("CHASER_STARTED_BY", given)
+        terminal = Terminal(monkeypatch, (200, "finished", ENDED))
+        assert main(["ask", "Sort my notes."]) == 0
+        assert [body.get("started_by") for _, body in terminal.sent] == [sent]
+        # An agent isn't a person at the keyboard, so its task counts as unattended and a plan kept for people won't take it.
+        assert [body["job"]["interactive"] for _, body in terminal.sent] == [sent is None]
+
+    monkeypatch.setenv("CHASER_STARTED_BY", json.dumps(starter))
+    older, refused = Terminal(monkeypatch, (200, "finished", ENDED)), []
+
+    def call(args: object, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        if "started_by" in (body or {}):
+            refused.append(path)
+            return 400, {"error": {"code": "invalid_request", "message": "Unsupported session fields"}}
+        return older.call(args, method, path, body)
+
+    monkeypatch.setattr(agent_cli, "_call", call)
+    assert main(["ask", "Sort my notes."]) == 0 and len(refused) == len(older.sent) == 1
+
+
+@pytest.mark.parametrize(("status", "says"), [
+    ("awaiting_human", 'Ask again with --session as-1 "your answer"'), ("awaiting_approval", "decide as-1"),
+    ("interrupted", '--session as-1 "Carry on"'), ("failed", '--session as-1 "Carry on"'), ("budget_stopped", '--session as-1 "Carry on"'),
+])
+def test_a_task_that_stops_or_waits_says_what_to_do_next(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, status: str, says: str) -> None:
+    from chaser_agent.cli import main
+
+    Terminal(monkeypatch, (200, status, []))
+    assert main(["ask", "Sort my notes."]) == 1 and says in capsys.readouterr().out
+
+
+def test_a_refused_job_is_not_told_to_carry_on(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from chaser_agent.cli import main
+
+    for code, offered in (("plan_not_for_client_work", False), ("plan_limit", True)):
+        Terminal(monkeypatch, (200, "failed", []), stopped={"code": code, "until": None})
+        assert main(["ask", "Sort my notes."]) == 1 and ("Carry on" in capsys.readouterr().out) is offered
+
+
+@pytest.mark.parametrize(("pending", "goes_to"), [
+    ({"kind": "question", "id": "q-1"}, ("/v1/agent/sessions/as-1/answers", {"question_id": "q-1", "answer": "The blue one"})),
+    ({"kind": "approval", "id": "ap-1"}, ("/v1/agent/sessions/as-1/messages", {"message": "The blue one"})),  # Which the service refuses.
+    (None, ("/v1/agent/sessions/as-1/messages", {"message": "The blue one"})),
+])
+def test_words_typed_into_a_waiting_task_answer_its_question_and_never_approve_anything(monkeypatch: pytest.MonkeyPatch, pending, goes_to) -> None:
+    from chaser_agent.cli import main
+
+    terminal = Terminal(monkeypatch, (200, "finished", []), pending=pending)
+    assert main(["ask", "--session", "as-1", "The blue one"]) == 0 and terminal.sent == [goes_to]
+
+
+def test_another_copys_folder_never_gets_the_saved_port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chaser_agent.agent_cli import DEFAULT_PORT, _port
+    from chaser_agent.cli import build_parser
+
+    home = tmp_path / ("ChaserAgent" if os.name == "nt" else ".chaser-agent")
+    home.mkdir()
+    (home / "settings.json").write_text(json.dumps({"data_dir": "live", "port": 9}), encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA" if os.name == "nt" else "HOME", str(tmp_path))
+    monkeypatch.delenv("CHASER_AGENT_HOME", raising=False)
+    monkeypatch.delenv("CHASER_AGENT_DATA_DIR", raising=False)
+    asked = build_parser().parse_args
+    assert _port(asked(["ask", "hello"])) == _port(asked(["ask", "--data-dir", "live", "hello"])) == 9
+    assert _port(asked(["ask", "--data-dir", "a-test-copy", "hello"])) == DEFAULT_PORT
+    assert _port(asked(["ask", "--port", "12", "hello"])) == 12
 
 
 def test_the_status_page_names_each_routes_rung(tmp_path: Path) -> None:

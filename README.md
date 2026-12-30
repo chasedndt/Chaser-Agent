@@ -61,7 +61,7 @@ WhatsApp and Microsoft Teams are next; both need a hosted relay, because their o
 
 ## On your desktop (Windows)
 
-`chaser overlay` opens Chaser as a full app, or as a small window over whatever you're doing: a panel, a bar, a head in a box or a tab at the side.
+`chaser overlay` opens Chaser as a full app, or as a small window over whatever you're doing: a panel, a bar, a head in a box, a tab at the side or just its face.
 - **You can see it listening and working** at any size: bars that move with your voice, and a light that runs round its frame.
 - **Hold `Ctrl` and the `Windows` key and talk,** in any app, or choose your own keys. The words appear as you say them, and Chaser can answer aloud. Your voice can start work, but never approve an action.
 - **It works in web pages** in a browser window of its own, so your mouse and tabs stay yours. It asks before a site that's new to the task, and every time before it sends, buys, posts or deletes. It never types a password or a card number.

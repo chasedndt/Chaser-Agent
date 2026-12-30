@@ -33,6 +33,10 @@ class WorkflowSpec:
         if self.work_for not in (None, "owner", "client", "sale"):
             raise ValueError("work_for must be owner, client or sale")
 
-    def matches(self, message: str) -> bool:
+    def trigger_in(self, message: str) -> str | None:
+        """The words that pick this workflow for a message, so a wrong guess can be explained."""
         lowered = message.lower()
-        return any(trigger in lowered for trigger in self.triggers)
+        return next((trigger for trigger in self.triggers if trigger in lowered), None)
+
+    def matches(self, message: str) -> bool:
+        return self.trigger_in(message) is not None

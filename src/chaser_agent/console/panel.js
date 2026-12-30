@@ -1,5 +1,5 @@
-// Memory, Activity, Permissions and Schedules: what Chaser remembers, what it did, what it may do and what runs by
-// itself. Everything here is read from the service when you open it, and every change is your own press.
+// Memory, Activity, Permissions, Schedules and Keep in mind: what Chaser remembers, what it did, what it may do, what runs
+// by itself and what it watches for you. Everything here is read from the service when you open it, and every change is your own press.
 // Loaded first: app.js and voice.js borrow the small helpers at the end.
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -8,10 +8,16 @@
   let session = null;
   const state = { group: '', query: '', session: '', sessionTitle: '', openMemory: '', topic: '' };
 
+  // Hidden characters can make a request read differently from what would run, so they're shown as code points.
+  const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]|(?<=[\u0000-\u007f])[\u200c\u200d]|[\u200c\u200d](?=[\u0000-\u007f])/gu;
+  function visible(text) {
+    return String(text).replace(/\r\n/g, '\n').replace(HIDDEN, (c) => `‹U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}›`);
+  }
+
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = text;
+    if (text !== undefined && text !== null) node.textContent = visible(text);
     return node;
   }
 
@@ -390,7 +396,9 @@
     const act = (path, value, words) => hud.api(`/v1/agent/memory/${path}`, value).then((result) => again().then(() => { const next = $('settings-body').querySelector('.said-so'); if (next) tell(next, typeof words === 'function' ? words(result) : words); })).catch((error) => tell(line, error.message, true));
     const { settings } = view;
     const flip = (name, on, words) => act('switch', { name, on }, words);
-    body.append(el('p', 'big', 'What may Chaser remember?'), el('p', 'hint', 'Memories stay on this computer. Chaser suggests, you keep or refuse, and you can change or delete any of them.'), line,
+    body.append(el('p', 'big', 'What may Chaser remember?'), el('p', 'hint', 'Memories stay on this computer. Chaser suggests, you keep or refuse, and you can change or delete any of them.'));
+    window.chaserPanel.quicker(body);
+    body.append(line,
       item('Use memories in tasks', settings.use ? 'Each task shows which ones it used and why.' : 'Off. Nothing is used or suggested, and nothing was deleted.', toggle(settings.use, 'Use memories in tasks', (on) => flip('use', on, on ? 'Memory is on.' : 'Memory is off. Nothing was deleted.'))),
       item('Suggest new memories', 'When you mention something lasting, Chaser asks whether to keep it.', toggle(settings.suggest, 'Suggest new memories', (on) => flip('suggest', on, on ? 'Chaser will suggest.' : 'Chaser won\'t suggest any more.'))),
       item('Include sensitive things', `${settings.subjects.join(', ')}. When this is off, Chaser leaves them out and tells you it did. When it's on, you still choose each one, and it's used only in a task it bears on.`, toggle(settings.sensitive, 'Include sensitive things', (on) => flip('sensitive', on, on ? 'Chaser may suggest them now.' : 'Off. The ones you have are kept, and only those you said yes to one by one are used.'))));
@@ -400,16 +408,6 @@
     body.append(el('h3', '', 'Never kept, even if you ask'), never);
 
     body.append(el('h3', '', 'Take it with you'));
-    const bring = item('Bring memories in', 'Paste what another assistant remembers about you, one thing on each line. Each waits for your yes.', button('control', 'Paste them', () => {
-      if (bring.querySelector('.more')) return;
-      const more = el('div', 'more');
-      const words = el('textarea');
-      words.placeholder = 'One memory on each line';
-      words.setAttribute('aria-label', words.placeholder);
-      more.append(words, button('control', 'Bring them in', () => words.value.trim() && act('bring', { text: words.value }, (made) => `${plural(made.suggested, 'memory is', 'memories are')} waiting in Memory. ${made.known ? `${made.known} known already. ` : ''}${made.left_out ? `${made.left_out} left out.` : ''}`)));
-      bring.append(more);
-      words.focus();
-    }));
     const out = item('Take a copy', 'Everything kept, as plain text any assistant can read.', button('control', 'Save a copy', () => hud.api('/v1/agent/memory/export').then((made) => {
       const link = el('a');
       link.href = URL.createObjectURL(new Blob([made.text], { type: 'text/markdown' }));
@@ -417,7 +415,7 @@
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 10000);
     }).catch((error) => tell(line, error.message, true))));
-    body.append(bring, out);
+    body.append(out);
     const all = view.kept.length + view.suggested.length;
     if (all) body.append(item('Delete every memory', 'It can\'t be undone. Tasks that already ran keep what they were told in their own files.', sure('Delete all', `Press again to delete ${all}`, () => act('delete-all', { confirm: true }, 'Everything was deleted.'))));
   }
@@ -514,7 +512,7 @@
       if (next && next.classList.contains('more')) { next.remove(); return; }
       const more = el('div', 'more');
       const go = button('link', row.title, () => { open(''); hud.select(row.session); });
-      more.append(facts([['Task', go], ['Website', row.site], ['Allowed by', row.by], ['Result', { ok: 'It worked', error: 'It didn\'t work', denied: 'Refused', running: 'Never finished' }[row.status]], ['Took', row.seconds ? `${row.seconds.toFixed(1)} seconds` : ''], ['Warning', row.warning]]));
+      more.append(facts([['Task', go], ['Website', row.site], ['Went to', row.to], ['Asked by', row.asked_by], ['Allowed by', row.by], ['Result', { ok: 'It worked', error: 'It didn\'t work', unknown: 'Not sure it went', denied: 'Refused', running: 'Never finished' }[row.status]], ['Took', row.seconds ? `${row.seconds.toFixed(1)} seconds` : ''], ['Warning', row.warning]]));
       if (row.file && row.status === 'ok') more.append(button('link', 'Open the file', () => hud.openFile(row.file, row.session)));
       if (row.args && Object.keys(row.args).length) more.append(el('pre', '', JSON.stringify(row.args, null, 1)));
       for (const used of row.memories || []) more.append(button('link', used.why, () => open('memory', { openMemory: used.id })));
@@ -656,7 +654,82 @@
     }
   }
 
-  const VIEWS = { memory, activity, permissions, schedules };
+  // --- Keep in mind: reminders, what to watch and your goals. The same words work here, in the chat and out loud. ---
+
+  const TONES = { reminder: 'Reminder', progress: 'Progress', finished: 'Finished', failed: 'Failed', needs_you: 'Needs you', suggestion: 'Idea' };
+  const ANSWERS = { done: 'Done', later: 'In an hour', stop: 'Stop', watch: 'Keep an eye on it' };
+
+  async function mind(note) {
+    const body = frame('Keep in mind');
+    const [view, { notices }] = await Promise.all([hud.api('/v1/agent/watch'), hud.api('/v1/agent/watch/notices')]);
+    if (shown !== 'mind') return;
+    const line = el('p', 'said-so');
+    line.setAttribute('role', 'status');
+    if (note) tell(line, note);
+    const act = (path, value, words) => hud.api(`/v1/agent/watch/${path}`, value).then(() => mind(words)).catch((error) => tell(line, error.message, true));
+    body.append(el('p', 'lead', 'Tell Chaser what to remember, watch and work towards. It works here, in the chat and out loud.'));
+    const ask = el('form', 'field');
+    const what = el('input');
+    what.type = 'text';
+    what.maxLength = 400;
+    what.placeholder = 'Such as: remind me at 5pm to post the film';
+    what.setAttribute('aria-label', 'What to keep in mind');
+    const add = button('main', 'Add', () => {});
+    add.type = 'submit';
+    ask.append(what, add);
+    ask.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!what.value.trim()) return;
+      try {
+        const said = await hud.api('/v1/agent/watch/say', { text: what.value });
+        if (said.did === 'added' || said.did === 'removed' || said.did === 'quiet') { await mind(said.words); $('view').querySelector('form input').focus(); return; }
+        tell(line, said.words || 'Start with: remind me to, keep an eye on, tell me when, or my goal is.', said.did === 'not_mine');
+      } catch (error) { tell(line, error.message, true); }
+    });
+    body.append(ask, line);
+    if (notices.length) {
+      const now = section('Now');
+      for (const row of notices) {
+        const name = (one) => (one === 'done' && row.tone !== 'reminder' ? 'Got it' : ANSWERS[one]);
+        const acts = row.can.map((one) => button('link', name(one), () => act('answer', { id: row.id, do: one }, one === 'stop' ? 'Stopped.' : 'Noted.'), `${name(one)}: ${row.words}`));
+        now.append(item(row.words, `${TONES[row.tone]}, ${day(row.at).toLowerCase()} at ${clock(row.at)}. ${row.why}`, ...acts));
+      }
+      body.append(now);
+    }
+    const kinds = [['reminder', 'Reminders', (row) => row.when.charAt(0).toUpperCase() + row.when.slice(1), 'None yet. Try: keep reminding me about the next build'],
+      ['watch', 'Watching', (row) => row.stands, 'Nothing yet. Try: keep an eye on the new website'],
+      ['goal', 'Goals', () => 'News about this comes first', 'None yet. Try: my goal is to post every day']];
+    for (const [kind, title, about, none] of kinds) {
+      const box = section(title);
+      const rows = view.items.filter((row) => row.type === kind);
+      for (const row of rows) box.append(item(row.text, about(row), button('link', 'Remove', () => act('remove', { id: row.id }, `Removed: ${row.text}`), `Remove ${row.text}`)));
+      if (!rows.length) box.append(el('p', 'lead', none));
+      body.append(box);
+    }
+    const reads = section('Where news comes from');
+    reads.append(view.reads.length ? facts(view.reads.map((row) => [row.from, `On ${row.computer}`]))
+      : el('p', 'lead', 'No program has connected yet. Reminders work without one. Chaser needs one to know how your work is going.'));
+    body.append(reads);
+    const share = section('Your other computers');
+    if (view.sharing.on) {
+      share.append(item(view.sharing.others.length ? `Shared with ${view.sharing.others.join(', ')}` : 'Waiting for another computer to join', `${view.sharing.there ? 'Through' : 'Away just now. Kept here until it\'s back:'} ${view.sharing.folder}`, sure('Stop sharing', 'Press again', () => act('share', { folder: '' }, 'Stopped. Everything is kept on this computer.'))));
+    } else {
+      share.append(el('p', 'lead', 'Choose a folder your computers already share. Anything you set or finish on one is then the same on all of them.'));
+      const where = el('form', 'field');
+      const folder = el('input');
+      folder.type = 'text';
+      folder.placeholder = 'The shared folder, such as C:\\Shared\\Chaser';
+      folder.setAttribute('aria-label', 'The shared folder');
+      const use = button('main', 'Share', () => {});
+      use.type = 'submit';
+      where.append(folder, use);
+      where.addEventListener('submit', (event) => { event.preventDefault(); if (folder.value.trim()) act('share', { folder: folder.value.trim() }, 'Shared.'); });
+      share.append(where);
+    }
+    body.append(share);
+  }
+
+  const VIEWS = { memory, activity, permissions, schedules, mind: () => mind() };
 
   // --- The right side of the full view: what this task is using. ---
 
@@ -776,8 +849,10 @@
   }
 
   window.chaserPanel = {
-    el, button, rich, day, clock, oneOf, toggle, item, sure, facts, usedMemories, ideas, open, memorySettings,
+    el, visible, button, rich, day, clock, oneOf, toggle, item, sure, facts, section, frame, plural, tell, usedMemories, ideas, open, memorySettings,
     shown: () => shown,
+    hud: () => hud,
+    add(name, view) { VIEWS[name] = view; },  // a page kept in a file of its own
     // The task on screen changed. Says whether the right side needs drawing again.
     session(value) { session = value; return learnNames().catch(() => false); },
     begin(controls) {

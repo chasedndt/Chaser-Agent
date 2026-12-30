@@ -27,33 +27,34 @@
 
 /* --- Themes: the canvas, then the frame. --- */
 :root { --bg: #f6f1e5; --raise: #fffdf7; --text: #16302a; --accent: #0b6b57; --on: #ffffff; --warm: #d5481f; }
-.left, body:not([data-level="full"]) .top { --bg: #123b31; --raise: #1c4d41; --text: #f8f2e2; --accent: #a4f2c9; --on: #0a2b22; --warm: #ff9d73; }
+.left { --bg: #123b31; --raise: #1c4d41; --text: #f8f2e2; --accent: #a4f2c9; --on: #0a2b22; --warm: #ff9d73; }
 
 :root[data-theme="grove-night"] { --bg: #15241f; --raise: #20362f; --text: #f5f0e2; --accent: #a4f2c9; --on: #0a2b22; --warm: #ff9d73; }
-:root[data-theme="grove-night"] :is(.left, body:not([data-level="full"]) .top) { --bg: #0d3329; --raise: #174639; }
+:root[data-theme="grove-night"] .left { --bg: #0d3329; --raise: #174639; }
 
 :root[data-theme="clay"] { --bg: #fbece2; --raise: #fff9f5; --text: #3b1a14; --accent: #ab3416; --on: #ffffff; --warm: #0d6d72; }
-:root[data-theme="clay"] :is(.left, body:not([data-level="full"]) .top) { --bg: #672012; --raise: #7a2a1a; --text: #ffeee2; --accent: #ffd0a1; --on: #46140a; --warm: #9fe6e0; }
+:root[data-theme="clay"] .left { --bg: #672012; --raise: #7a2a1a; --text: #ffeee2; --accent: #ffd0a1; --on: #46140a; --warm: #9fe6e0; }
 
 :root[data-theme="iris"] { --bg: #f2edfb; --raise: #fdfbff; --text: #241844; --accent: #5a34c6; --on: #ffffff; --warm: #c22e6c; }
-:root[data-theme="iris"] :is(.left, body:not([data-level="full"]) .top) { --bg: #3b2480; --raise: #4b3196; --text: #f5efff; --accent: #d6c4ff; --on: #24124f; --warm: #ffa9c8; }
+:root[data-theme="iris"] .left { --bg: #3b2480; --raise: #4b3196; --text: #f5efff; --accent: #d6c4ff; --on: #24124f; --warm: #ffa9c8; }
 
 :root[data-theme="ember"] { --bg: #211512; --raise: #33211c; --text: #fdecdd; --accent: #ffb066; --on: #321505; --warm: #ff8a6a; }
-:root[data-theme="ember"] :is(.left, body:not([data-level="full"]) .top) { --bg: #4a1d14; --raise: #5f2a1e; --text: #fff0e2; --accent: #ffc48a; --on: #321505; --warm: #ff9c80; }
+:root[data-theme="ember"] .left { --bg: #4a1d14; --raise: #5f2a1e; --text: #fff0e2; --accent: #ffc48a; --on: #321505; --warm: #ff9c80; }
 
 :root[data-theme="orchid"] { --bg: #20162a; --raise: #30233d; --text: #f8eefc; --accent: #f3abe0; --on: #3a1131; --warm: #ffbf7d; }
-:root[data-theme="orchid"] :is(.left, body:not([data-level="full"]) .top) { --bg: #461d59; --raise: #5a2b6f; --text: #fdf1ff; --accent: #ffc3ee; --on: #3a1131; --warm: #ffcc99; }
+:root[data-theme="orchid"] .left { --bg: #461d59; --raise: #5a2b6f; --text: #fdf1ff; --accent: #ffc3ee; --on: #3a1131; --warm: #ffcc99; }
 
 :root[data-theme="lime"] { --bg: #1b1c18; --raise: #282a23; --text: #f3f4ea; --accent: #d7f36b; --on: #202700; --warm: #ff9a6b; }
-:root[data-theme="lime"] :is(.left, body:not([data-level="full"]) .top) { --bg: #d7f36b; --raise: #e6fa9a; --text: #202700; --accent: #2b3600; --on: #f3ffc4; --warm: #a53a10;
+:root[data-theme="lime"] .left { --bg: #d7f36b; --raise: #e6fa9a; --text: #202700; --accent: #2b3600; --on: #f3ffc4; --warm: #a53a10;
   color-scheme: light; --source: #1c4f8a; --memory: #4c2f9b; --live: #1f4d1a; --ask: #7a3500; --ask-fill: #ff9c3a; --stop: #9c1530; }
 
-/* The scene Chaser stands in is its own dark film set. The theme colours the light in it. */
-.scene { --bg: #08100f; --raise: #16302d; --text: #f8f2e2; --accent: #a4f2c9; --on: #0a2b22; --warm: #ff9d73; }
-:root[data-theme="clay"] .scene, :root[data-theme="ember"] .scene { --accent: #ffc48a; }
-:root[data-theme="iris"] .scene { --accent: #d6c4ff; }
-:root[data-theme="orchid"] .scene { --accent: #ffc3ee; }
-:root[data-theme="lime"] .scene { --accent: #d7f36b; }
+/* The scene Chaser stands in is its own dark film set. The theme colours the light in it. At every size but the full one, Chaser and
+   its words are in that one scene, so nothing looks like a picture stuck on a bar. */
+.scene, body:not([data-level="full"]) .top { --bg: #08100f; --raise: #1d3438; --text: #f8f2e2; --accent: #a4f2c9; --on: #0a2b22; --warm: #ff9d73; }
+:root[data-theme="clay"] :is(.scene, body:not([data-level="full"]) .top), :root[data-theme="ember"] :is(.scene, body:not([data-level="full"]) .top) { --accent: #ffc48a; }
+:root[data-theme="iris"] :is(.scene, body:not([data-level="full"]) .top) { --accent: #d6c4ff; }
+:root[data-theme="orchid"] :is(.scene, body:not([data-level="full"]) .top) { --accent: #ffc3ee; }
+:root[data-theme="lime"] :is(.scene, body:not([data-level="full"]) .top) { --accent: #d7f36b; }
 
 /* --- Mixed from the seeds, on each ground. --- */
 :root, .left, .scene, .top {

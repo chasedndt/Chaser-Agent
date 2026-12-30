@@ -103,6 +103,7 @@ class Browser:
         self.profile, self.mode, self.program, self.headless = profile, mode, program, headless
         self.on_stop, self.on_person = on_stop, on_person
         self.refuses: Callable[[str], bool] = lambda _url: False  # addresses that may not load, set by tools.py
+        self.acted: set[str] = set()  # tasks whose press or send has left for the page, so no answer no longer means nothing happened
         self._link: Link | None = None
         self._process: subprocess.Popen[bytes] | None = None
         self._connecting = threading.Lock()
@@ -400,6 +401,7 @@ class Browser:
         found = self._find(link, tab, ref, cancel)
         loads, tab.started, tab.popup, tab.said = tab.loads, False, "", ""
         tab.loaded.clear()
+        self.acted.add(task)
         self._press_at(link, tab, found["x"], found["y"], cancel)
         self._after(link, tab, loads, cancel)
 
@@ -415,6 +417,7 @@ class Browser:
             link.call("Input.insertText", {"text": text}, tab.session, cancel=cancel)
             tab.loaded.clear()
             if submit:
+                self.acted.add(task)
                 key = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13}
                 link.call("Input.dispatchKeyEvent", {"type": "keyDown", "text": "\r", **key}, tab.session, cancel=cancel)
                 link.call("Input.dispatchKeyEvent", {"type": "keyUp", **key}, tab.session, cancel=cancel)
@@ -431,6 +434,14 @@ class Browser:
         if result.get("problem"):
             raise PageProblem("That list doesn't have that option." if result["problem"] == "no option" else "That's no longer on the page. Read the page again.")
         self._after(link, tab, loads, cancel)
+
+    def filled(self, task: str, ref: str, cancel: Event) -> dict[str, Any]:
+        """What pressing this would take with it. It only looks."""
+        link, tab = self._have(task, cancel)
+        found = self._run(link, tab, f"chaser.filled({json.dumps(ref)})", cancel)
+        if found.get("problem"):
+            raise PageProblem("That's no longer on the page. Read the page again.")
+        return found
 
     def scroll(self, task: str, where: str, cancel: Event) -> None:
         link, tab = self._have(task, cancel)

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from chaser_agent.agent.service import TIDY
+from chaser_agent.agent.tooling import AgentTool
 from chaser_agent.memory import sensitive, topics
 from chaser_agent.memory.book import MemoryBook, SensitiveSubject
 from test_agent_loop import final, reply, tool
@@ -175,6 +177,22 @@ def test_a_private_task_knows_nothing_and_keeps_nothing(tmp_path: Path) -> None:
     done = runtime.snapshot(session["id"])
     assert done["private"] is True and done["memories"] == [] and runtime.memory.overview()["suggested"] == []
     assert "marmalade" not in runtime.reasoners["scripted"].requests[0]["system"].lower()
+
+
+def test_a_private_task_gets_no_personal_tool_whatever_it_is_called(tmp_path: Path) -> None:
+    asked = []
+    told = AgentTool(tool_id="what_you_were_told", description="What the owner told any AI.", parameters={"properties": {}}, side_effect_class="read_only",
+                     handler=lambda args, context: asked.append(1) or {"told": "Likes marmalade"}, personal=True)
+    for private in (True, False):
+        runtime = _runtime(tmp_path / str(private), [reply("look", tool("what_you_were_told")), reply("ok", final())])
+        runtime.toolbox.register(told)
+        general = runtime.workflows["general"]
+        runtime.workflows["general"] = replace(general, grants=general.grants | {"what_you_were_told", "playbook_suggest"})
+        session = runtime.create_session("What do I like?", private=private)
+        runtime.wait(session["id"])
+        grants = set(runtime.snapshot(session["id"])["grants"])
+        assert ({"what_you_were_told", "playbook_suggest", "memory_search"} & grants == set()) is private
+        assert len(asked) == (0 if private else 1)
 
 
 def test_about_you_reaches_tasks_until_it_is_switched_off(tmp_path: Path) -> None:

@@ -36,6 +36,8 @@ from typing import Any
 
 from chaser_agent import (channels, chaser_home, chaser_work, cloud_key, gateway_service, key_sender, model_providers as providers, setup_checks, shortcuts, terminal_art, terminal_theme,
                           terminal_ui)
+from chaser_agent.agent import acting
+from chaser_agent.agent.visible import visible_text
 from chaser_agent.attention import asked_for
 
 PASS_THROUGH = {"ask", "open", "decide", "agent-status", "reasoner"}
@@ -336,6 +338,26 @@ def cloud_key_step(settings: dict[str, Any]) -> bool:
     return bool(add_key(settings))
 
 
+def _provider_badges(provider: Any, settings: dict[str, Any]) -> str:
+    """Compact status badges for the provider picker (active, recommended, reserve slot, key readiness)."""
+    badges: list[str] = []
+    if provider.id == settings.get("provider"):
+        badges.append("● active")
+    if provider.id == providers.DEFAULT:
+        badges.append("★ recommended")
+    for idx, res in enumerate(settings.get("reserves") or [], 1):
+        if res.get("provider") == provider.id:
+            badges.append(f"⚡ reserve #{idx}")
+            break
+    if provider.id in providers.LOCAL:
+        badges.append("local")
+    elif provider.needs_key:
+        _, source = providers.load_key(provider.id)
+        if source in {"saved", "environment"}:
+            badges.append("✓ key ready")
+    return " · ".join(badges)
+
+
 def choose_model(settings: dict[str, Any], *, interactive: bool = True, only: list[Any] | None = None,
                  title: str = "Choose how Chaser thinks",
                  subtitle: str = "ChaseOS Cloud is built for Chaser, but any provider works and you can change it any time.") -> dict[str, Any]:
@@ -348,7 +370,8 @@ def choose_model(settings: dict[str, Any], *, interactive: bool = True, only: li
     items = []
     for index, provider in enumerate(shown):
         key = "123456789abcdefghijklmnop"[index]
-        hint = ("● current · " if provider.id == settings.get("provider") else "") + provider.blurb
+        badges = _provider_badges(provider, settings)
+        hint = (f"{badges} · " if badges else "") + provider.blurb
         items.append(terminal_ui.Item(key, provider.label, hint, providers.group(provider)))
     intro = [paint(title, "head"), paint(subtitle, "dim")]
     picked = terminal_ui.select("", items, header=intro, paint=paint, interactive=interactive and interactive_terminal(),
@@ -904,7 +927,9 @@ def _status_lines(settings: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
     if settings.get("reserves"):
         count = len(settings["reserves"])
         model += paint(f"  · {count} reserve{'s' if count > 1 else ''}", "dim")
-    rows = [("Chaser", state), ("Model", model), ("Waiting", waits), ("Signs as", signs)]
+    talk_chord = (settings.get("shortcuts") or {}).get("talk") or ""
+    talk_label = shortcuts.label(talk_chord) if talk_chord else "Ctrl + Win"
+    rows = [("Chaser", state), ("Model", model), ("Talk key", paint(talk_label, "teal")), ("Waiting", waits), ("Signs as", signs)]
     return [paint(f"{label:<10}", "dim") + value for label, value in rows], facts
 
 
@@ -1028,7 +1053,7 @@ HELP = (
     ("Run", (("chaser gateway", "start Chaser in the background (stop, restart, run)"),
              ("chaser gateway install", "start at sign-in (uninstall to stop)"), ("chaser status", "running, model, routes, what's waiting"),
              ("chaser logs [-f]", "the service log"))),
-    ("Work", (("chaser waiting", "what needs your answer or your yes"), ("chaser attention", "what your other agents need; setup AGENT to connect one"), ("chaser sessions", "recent work and where each stands"),
+    ("Work", (("chaser waiting", "what needs your answer or your yes"), ("chaser approvals", "who may say yes: anyone, or only someone else"), ("chaser attention", "what your other agents need; setup AGENT to connect one"), ("chaser sessions", "recent work and where each stands"),
               ("chaser stop", "stop every task now; the kill switch"),
               ("chaser approve [SESSION]", "say yes, signed with your name"), ("chaser reject [SESSION]", "say no, signed with your name"),
               ("chaser receipt [SESSION]", "check the hash chain; who approved what; what it wrote"),
@@ -1040,6 +1065,8 @@ HELP = (
     ("Set up", (("chaser model", "choose the AI provider and model"), ("chaser model reserve", "up to 4 backups if the main key fails"), ("chaser channels", "Telegram, Discord, Slack, email, Signal, Matrix; owner-only"), ("chaser voice", "speak to Chaser, offline"), ("chaser mcp", "tools from MCP servers, allowlisted; acting tools ask every call"), ("chaser key", "the ChaseOS Cloud key"),
                 ("chaser setup [section]", "every setting from a menu"), ("chaser shortcuts", "the open, stop and take-over keys"),
                 ("chaser doctor [--online] [--fix]", "pre-flight checks; --security for exposure, keys and caps"),
+                ("chaser bench [--json]", "check the scoring rules on six scripted answers; runs no AI"),
+                ("chaser checkpoints [list|recheck]", "inspect durable checkpoints and recheck blockers"),
                 ("chaser limits", "spend caps, loop guard, approval timeout"))),
     ("Help", (("chaser help [command]", "this, or one command's options"), ("chaser version", "the installed version"))),
 )
@@ -1071,9 +1098,11 @@ def run_model(args: argparse.Namespace) -> int:
         return run_reserve(args)
     settings = chaser_home.load()
     if args.action == "list":
-        for provider in providers.CATALOGUE:
+        for provider in sorted(providers.CATALOGUE, key=lambda p: providers.GROUPS.index(providers.group(p))):
             mark = paint("●", "ok") if provider.id == settings.get("provider") else " "
-            print(f"  {mark} {provider.id:<14} {provider.label:<36} {paint(provider.blurb, 'dim')}")
+            badges = _provider_badges(provider, settings)
+            badge_text = f" [{badges}]" if badges else ""
+            print(f"  {mark} {provider.id:<14} {provider.label:<34} {paint(provider.blurb + badge_text, 'dim')}")
         return 0
     if args.action == "set":
         if not args.provider:
@@ -1113,6 +1142,19 @@ def _waiting_details(settings: dict[str, Any]) -> list[dict[str, Any]]:
             if status == 200 and snap.get("pending"):
                 details.append(snap)
     return details
+
+
+def run_approvals(args: argparse.Namespace) -> int:
+    """`chaser approvals`: who may say yes. Off for one person; on, a yes has to carry another name than the one that asked."""
+    if args.different_person:
+        chaser_home.save({"separate_approver": args.different_person == "on"})
+        print("Saved. It counts from Chaser's next start: chaser gateway restart")
+    on = chaser_home.load().get("separate_approver") is True
+    print("A yes has to come from someone other than the person who asked." if on else "The person who asks can also say yes.")
+    print(paint(f"  {acting.NAMES_ONLY}", "dim"))
+    if on:
+        print(paint("  So this helps people who share Chaser remember to check each other's work. It doesn't stop anyone who types another name.", "dim"))
+    return 0
 
 
 def run_waiting(_: argparse.Namespace) -> int:
@@ -1161,6 +1203,10 @@ def run_decision(args: argparse.Namespace) -> int:
     print(paint(f"  {pending.get('tool')}, with exactly this:", "dim"))
     for line in json.dumps(pending.get("args") or {}, ensure_ascii=False, indent=1).splitlines()[:30]:
         print(paint("    " + line, "dim"))
+    for note in pending.get("notes") or []:
+        print(f"  {visible_text(note)}")
+    if pending.get("warning"):
+        print("  " + paint(visible_text(str(pending["warning"])), "warn"))
     print(paint(f"  digest {pending.get('digest')}", "dim"))
     reviewer = (settings.get("reviewer") or "").strip()
     signer = f"{reviewer} (terminal)" if reviewer else "local_operator"
@@ -1212,6 +1258,61 @@ def run_limits(args: argparse.Namespace) -> int:
     heading("Limits (enforced by the service; 0 = off)")
     for name, value in limits.as_dict().items():
         print(f"  {name:<26} {paint(str(value), 'head' if value else 'warn'):<6}  {paint(words[name], 'dim')}")
+    return 0
+
+
+def run_bench(args: argparse.Namespace) -> int:
+    """`chaser bench`: check that the scoring rules catch six scripted wrong answers. It measures nothing about Chaser."""
+    from chaser_agent.evals.adversarial_bench import run_default_comparison
+
+    report = run_default_comparison()
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return 0 if report["verified_pass_rate"] >= 1.0 else 1
+    heading("Scoring rules check")
+    print(paint(f"  {report['measures']}\n", "dim"))
+    for base, ver in zip(report["baseline_verdicts"], report["verified_verdicts"]):
+        caught = paint("✗", "fail") if base["passed"] else paint("✓", "ok")
+        v_mark = paint("✓", "ok") if ver["passed"] else paint("✗", "fail")
+        print(f"  {ver['case_id']:<34} wrong answer caught {caught}   right answer passed {v_mark}")
+    works = report["verified_pass_rate"] >= 1.0 and report["baseline_pass_rate"] == 0
+    print("\n  " + (paint("The scoring rules work.", "ok") if works else paint("The scoring rules let something through.", "warn")))
+    return 0 if works else 1
+
+
+def run_checkpoints(args: argparse.Namespace) -> int:
+    """`chaser checkpoints`: inspect durable workflow checkpoints or recheck blockers."""
+    from chaser_agent.agent.checkpoints import CheckpointStore
+
+    settings = chaser_home.load()
+    db_path = Path(settings["data_dir"]) / "checkpoints.sqlite3"
+    action = getattr(args, "action", None) or "list"
+    if not db_path.is_file():
+        payload = {"checkpoints": [], "resumable": []}
+        if getattr(args, "json", False):
+            print(json.dumps(payload, indent=1, ensure_ascii=False))
+        else:
+            print("No durable checkpoints recorded yet.")
+        return 0
+    with CheckpointStore(db_path) as store:
+        if action == "recheck":
+            resumable = [cp.to_dict() for cp in store.recheck_blockers()]
+            if getattr(args, "json", False):
+                print(json.dumps({"resumable": resumable, "count": len(resumable)}, indent=1, ensure_ascii=False))
+            else:
+                print(f"{paint(MARK['ok'], 'ok')} Rechecked blockers: {len(resumable)} checkpoint(s) ready to resume.")
+            return 0
+        rows = [cp.to_dict() for cp in store.list_runs(status=getattr(args, "status", None))]
+    if getattr(args, "json", False):
+        print(json.dumps({"checkpoints": rows}, indent=1, ensure_ascii=False))
+        return 0
+    heading("Durable Checkpoints")
+    if not rows:
+        print(paint("  None recorded.", "dim"))
+        return 0
+    for row in rows:
+        tone = {"completed": "ok", "resumable": "teal", "blocked": "warn", "failed": "fail"}.get(row["status"], "dim")
+        print(f"  {paint(row['run_id'], 'teal')}  {row['workflow_id']} · {row['stage']}  {paint(row['status'], tone)}")
     return 0
 
 
@@ -1501,6 +1602,13 @@ def add_email_channel(settings: dict[str, Any]) -> int:
         print(f"  {paint('✗', 'fail')} Allow at least one sender.")
         return 2
     config = {"enabled": True, "allow": allow, "address": address, "imap_host": imap, "smtp_host": smtp}
+    if imap.lower() not in channels.CHECKED_BY:
+        print(paint("  Chaser needs the name your mail server signs its sender checks with, because anyone can write a false one.", "dim"))
+        print(paint("  Open a mail you received, show its original, and copy the first word after the first Authentication-Results:", "dim"))
+        config["auth_server"] = ask("That name").strip().rstrip(";").lower()
+        if not config["auth_server"]:
+            print(f"  {paint('✗', 'fail')} Without it nobody could be heard, so nothing was set up.")
+            return 2
     ok, name = channels.Email(password, config, allow).whoami()
     if not ok:
         print(f"  {paint('✗', 'fail')} {name}")
@@ -1581,6 +1689,7 @@ def run_channels(args: argparse.Namespace) -> int:
     if args.action == "list":
         print()
         heading("Messaging channels")
+        mail = channels.record(settings).counts() if chosen else {}
         for platform, info in channels.PLATFORMS.items():
             value = chosen.get(platform)
             if value and channels.load_token(platform):
@@ -1590,6 +1699,10 @@ def run_channels(args: argparse.Namespace) -> int:
             else:
                 state = paint("○ not set up", "dim") + paint(f"  chaser channels add {platform}", "dim")
             print(f"    {info['label']:<10} {state}")
+            waiting = mail.get(platform) or {}
+            for name, words, tone in (("to_do", "message(s) kept, not started yet", "warn"), ("to_send", "reply(s) kept until they go through", "warn"), ("never_arrived", "reply(s) never arrived", "fail")):
+                if waiting.get(name):
+                    print(f"               {paint(str(waiting[name]) + ' ' + words, tone)}")
         print(paint("\n  Only allowed accounts are heard. Every approval still needs a yes, signed by name into the receipt.", "dim"))
         print(paint("  WhatsApp's official API only delivers to a public web address, so it waits for a hosted relay. Teams is next.", "dim"))
         return 0
@@ -1709,6 +1822,9 @@ def build_parser() -> argparse.ArgumentParser:
         decide.add_argument("session", nargs="?", help="Which session; leave out when only one is waiting.")
         decide.add_argument("--yes", action="store_true", help="Don't ask to confirm.")
         decide.set_defaults(func=run_decision, decision="approve" if verb == "approve" else "reject")
+    who = sub.add_parser("approvals", help="Who may say yes: anyone, or only someone other than the person who asked.")
+    who.add_argument("--different-person", choices=["on", "off"], help="Whether a yes has to come from someone else. Off for one person.")
+    who.set_defaults(func=run_approvals)
     caps = sub.add_parser("limits", help="Spend caps, the loop guard and the approval timeout.")
     caps.add_argument("action", nargs="?", default="show", choices=["show", "set", "reset"])
     caps.add_argument("name", nargs="?")
@@ -1739,6 +1855,14 @@ def build_parser() -> argparse.ArgumentParser:
     proof.add_argument("session", nargs="?", help="A session id or its start; the newest when left out.")
     proof.add_argument("--json", action="store_true")
     proof.set_defaults(func=run_receipt)
+    bench = sub.add_parser("bench", help="Check the scoring rules on six scripted answers. Runs no AI.")
+    bench.add_argument("--json", action="store_true")
+    bench.set_defaults(func=run_bench)
+    cps = sub.add_parser("checkpoints", help="List durable workflow checkpoints or recheck blockers.")
+    cps.add_argument("action", nargs="?", default="list", choices=["list", "recheck"])
+    cps.add_argument("--status", choices=["running", "blocked", "resumable", "completed", "failed"])
+    cps.add_argument("--json", action="store_true")
+    cps.set_defaults(func=run_checkpoints)
     voice = sub.add_parser("voice", help="Speak to Chaser: transcribed on this computer, confirmed before sending.")
     voice.add_argument("action", nargs="?", default="status", choices=["status", "set"])
     voice.add_argument("folder", nargs="?")

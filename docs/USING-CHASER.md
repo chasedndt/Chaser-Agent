@@ -50,13 +50,16 @@ Windows' own shortcuts still work. Press an arrow with Ctrl and Windows and you 
 | Amber, knocking | It needs you |
 | Broken and turning | It has lost contact, and is trying again |
 | Closes once and rests | Finished |
+| Broken and red | Something failed |
+| Thin, dim and still | Resting. Nothing needs you |
 
 ## 5. Make it small
 
-Chaser can be the whole screen, a panel, a bar, its head in a box you can put anywhere, or a tab on the side of the screen.
+Chaser can be the whole screen, a panel, a bar, its head in a box you can put anywhere, a tab on the side of the screen, or just its face. Choose the small one in **Settings, Look**.
 
-- **Press the small Chaser** and it opens to a bar. If something is waiting for you, it opens straight to that.
-- **Double-press it** for the whole screen.
+- **Press the small Chaser** and a few things slide out: what needs you, **Talk**, **Point at** and **Open**. Press it again to open it.
+- **Double-press the bar** for the whole screen.
+- **Drag it onto something** to say what you want done with it. Chaser tells you what letting go will do before you let go.
 - **Drag it** to the edge of the screen and it becomes a tab. Drag it away and it's a head in a box again.
 - **Close it** and it waits by the clock. Press its picture there to bring it back.
 - **Hold your talk keys** at any size, even while you're working in another app. It opens just enough to show your words, then goes back.
@@ -69,7 +72,17 @@ When it needs a yes, or has finished something while it's small or closed, Windo
 
 For dark mode, open **Settings, Look** and choose Light, Dark or Match Windows. There are three light themes and four dark ones.
 
-## 6. Check on it
+## 6. See what your other agents are doing
+
+Open Chaser, press the count of what's working, and turn on **Show every Claude Code and Codex session**. Chaser then lists the sessions on this computer by name, and says which are working, have finished, hit an error or have gone quiet. It's off until you turn it on.
+
+Chaser reads the end of the session files those apps already keep on your computer. It takes each session's name and state, and nothing is sent anywhere. Those files don't show when a session is waiting for your answer, so check in the app itself. Other programs can connect to Chaser and report their own work.
+
+## 7. Reminders and goals
+
+Tell Chaser what to remind you about, or a goal you're working towards, in your own words. When a reminder is due, a small Chaser opens just enough to show it, with its answers underneath. You can change or remove any of them. Reminders need your computer on and Chaser running.
+
+## 8. Check on it
 
 **Activity** lists what Chaser did, which sites it opened, what you approved and what it wasn't allowed to do. **Memory** lists what it remembers. You can read, change or delete any of it, or turn memory off.
 

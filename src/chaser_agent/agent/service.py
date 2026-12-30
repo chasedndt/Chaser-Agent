@@ -15,19 +15,21 @@ from typing import Any
 
 from chaser_agent.agent.builtin import register_builtin_tools
 from chaser_agent.agent.reasoners import (
-    ApiKeyReasoner, BridgeReasoner, ChaseOSCloudReasoner, ClaudeCliReasoner, CodexPlanReasoner, OpenAICompatibleReasoner, ReserveChain,
+    AntigravityPlanReasoner, ApiKeyReasoner, BridgeReasoner, ChaseOSCloudReasoner, ClaudeCliReasoner, CodexPlanReasoner,
+    OpenAICompatibleReasoner, ReserveChain,
 )
 from chaser_agent.agent.runtime import AgentRuntime
 from chaser_agent.agent.tooling import Toolbox
 from chaser_agent.agent.workflow import WorkflowSpec
 
-BASE_GRANTS = frozenset({"recall_output", "workspace_write", "workspace_read", "workspace_list", "update_plan", "memory_search", "memory_propose"})
+BASE_GRANTS = frozenset({"recall_output", "workspace_write", "workspace_read", "workspace_list", "update_plan", "memory_search", "memory_propose", "watch_add", "watch_list", "agents_working", "watch_remove"})
 GENERAL = WorkflowSpec(
     workflow_id="general",
     title="General",
     instructions=(
         "Help the operator with what they ask, using the tools you have. If you have no tool that can do it, say so plainly and say what would be needed. "
-        "When they tell you something lasting about themselves, a project or how they like things done, suggest it once with memory_propose; they decide."
+        "When they tell you something lasting about themselves, a project or how they like things done, suggest it once with memory_propose; they decide. "
+        "When they ask to be reminded, to have something watched or to note a goal, use watch_add. When they ask what's running, here or on another computer, look with agents_working. When they ask how something is going, look with watch_list first."
     ),
     grants=BASE_GRANTS,
     max_steps=24,
@@ -94,23 +96,28 @@ def ordered_routes(claude_model: str = "sonnet", settings: dict | None = None) -
     settings = chaser_home.load() if settings is None else settings
     provider = providers.get(settings.get("provider"))
     cloud, claude = ChaseOSCloudReasoner.from_environment(), ClaudeCliReasoner(model=claude_model)
-    codex, own_key = CodexPlanReasoner.from_environment(), ApiKeyReasoner.from_environment()
+    codex, antigravity = CodexPlanReasoner.from_environment(), AntigravityPlanReasoner.from_environment()
+    own_key = ApiKeyReasoner.from_environment()
     if provider.kind == "openai":
         main = OpenAICompatibleReasoner.from_settings(settings)
     elif provider.kind == "claude-cli":
         main = claude
+    elif provider.kind == "antigravity-plan":
+        if settings.get("model"):
+            antigravity.model = settings["model"]
+        main = antigravity
     else:
         if provider.id == "chaseos-cloud" and settings.get("model"):
             cloud.model = settings["model"]
         main = cloud
-    routes = [main, *(r for r in (codex, claude, own_key, cloud) if r is not main), BridgeReasoner()]
-    reserves = [r for r in (_reserve(entry, cloud, claude) for entry in (settings.get("reserves") or [])[:4]) if r is not None]
+    routes = [main, *(r for r in (codex, antigravity, claude, own_key, cloud) if r is not main), BridgeReasoner()]
+    reserves = [r for r in (_reserve(entry, cloud, claude, antigravity) for entry in (settings.get("reserves") or [])[:4]) if r is not None]
     if reserves:
         routes[0] = ReserveChain(routes[0], reserves)
     return routes
 
 
-def _reserve(entry: dict, cloud: ChaseOSCloudReasoner, claude: ClaudeCliReasoner):
+def _reserve(entry: dict, cloud: ChaseOSCloudReasoner, claude: ClaudeCliReasoner, antigravity: AntigravityPlanReasoner | None = None):
     """One reserve from settings: its provider and model; its key comes from the encrypted store, never the settings."""
     from chaser_agent import model_providers as providers
 
@@ -122,6 +129,9 @@ def _reserve(entry: dict, cloud: ChaseOSCloudReasoner, claude: ClaudeCliReasoner
                                     key_source=cloud.key_source, fallback=cloud.fallback, blocked=cloud.blocked)
     if provider.kind == "claude-cli":
         return claude
+    if provider.kind == "antigravity-plan":
+        model = entry.get("model") or (antigravity.model if antigravity else "")
+        return AntigravityPlanReasoner(model=model or "", command=antigravity.command if antigravity else None)
     return OpenAICompatibleReasoner.from_settings({"provider": provider.id, "model": entry.get("model") or "", "base_url": entry.get("base_url") or ""})
 
 
@@ -157,11 +167,20 @@ def build_runtime(data_dir: Path, *, packs: tuple[Path, ...] = (), claude_model:
     reasoners = ordered_routes(claude_model)
     runtime = AgentRuntime(data_dir, toolbox=toolbox, reasoners=reasoners)
     runtime.memory = memory
-    from chaser_agent import chaser_home
+    from chaser_agent.watch import Watch, build_tools
+
+    runtime.mind = Watch()
+    for tool in build_tools(runtime.mind):
+        toolbox.register(tool)
+    from chaser_agent import chaser_home, working
     from chaser_agent.agent.guards import Limits
+
+    for tool in working.build_tools(runtime):
+        toolbox.register(tool)
 
     settings = chaser_home.load()
     runtime.limits = Limits.from_settings(settings.get("limits"))
+    runtime.separate_approver = settings.get("separate_approver") is True
     toolbox.blocked.update(str(tool) for tool in settings.get("blocked_tools") or [])
     if settings.get("provider") and settings["provider"] != "bridge":
         runtime.default_reasoner = reasoners[0].reasoner_id  # the person's own choice leads the ladder; a pack may change it

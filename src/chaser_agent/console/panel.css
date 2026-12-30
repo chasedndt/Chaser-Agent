@@ -22,6 +22,7 @@
 .said-so { min-height: 23px; margin-top: 6px; color: var(--mute); font-size: .875rem; }
 .said-so.ok { color: var(--live); }
 .said-so.fail { color: var(--stop); }
+.said-so:empty + .section { margin-top: 12px; }
 
 /* A row: what it is, a line about it, and what you can do. */
 .item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 24px; align-items: center; padding: 10px 0; }
@@ -29,6 +30,7 @@
 .item > .words > b { display: block; font-weight: 520; }
 .item > .words > small { display: block; max-width: 70ch; color: var(--mute); font-size: .875rem; line-height: 1.45; }
 .item.off > .words > b { color: var(--mute); }
+body:not([data-level="full"]) .item.wide { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }  /* its choices need the width */
 .acts { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; font-size: .9375rem; }
 .more { grid-column: 1 / -1; margin: 8px 0; }
 .more > * + * { margin-top: 12px; }
@@ -41,7 +43,7 @@
 .field.stack > textarea { flex-basis: 100%; }
 
 /* Words to choose between, underlined when chosen. */
-.tabs { display: flex; gap: 22px; margin-top: 18px; overflow-x: auto; scrollbar-width: none; }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px 22px; margin-top: 18px; }
 .tab { padding: 6px 0 7px; border-bottom: 2px solid transparent; color: var(--mute); white-space: nowrap; }
 .tab:hover { color: var(--text); }
 .tab.on { border-color: var(--accent); color: var(--text); font-weight: 560; }
@@ -111,8 +113,12 @@
 .log + .more { padding: 4px 0 16px 66px; margin: 0; }
 
 /* --- Settings: the list of places on the left, one place on the right. --- */
-.settings-tabs { flex: none; display: flex; gap: 20px; padding: 0 20px 10px; overflow-x: auto; scrollbar-width: none; }
-.settings-tabs button { display: inline-flex; align-items: center; gap: 12px; padding: 6px 0; color: var(--mute); white-space: nowrap; }
+/* Every place at once, with nothing to scroll sideways for. */
+.settings-tabs { flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px 10px; padding: 0 20px 12px; }
+.settings-tabs.steps { grid-template-columns: repeat(5, auto); justify-content: space-between; }
+.settings-tabs button { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; color: var(--mute); font-size: .875rem; white-space: nowrap; }
+.settings-tabs .icon { flex: none; width: 17px; height: 17px; }
+body:not([data-level="full"]) .settings-tabs.steps .icon { display: none; }
 .settings-tabs button:hover { color: var(--text); }
 .settings-tabs button.on { color: var(--text); font-weight: 620; }
 .settings-tabs button.on .icon { color: var(--accent); }
@@ -187,8 +193,9 @@ body:not([data-level="full"]) .book:not(.reading) :is(.open-topic, .to-decide) {
 body:not([data-level="full"]) .hope { grid-template-columns: minmax(0, 1fr); }
 body[data-level="full"] .settings { display: grid; grid-template: auto minmax(0, 1fr) auto / 250px minmax(0, 1fr); padding-left: var(--side); }
 body[data-level="full"] .settings .view-head { grid-column: 1 / -1; padding-left: 0; }
-body[data-level="full"] .settings-tabs { flex-direction: column; gap: 2px; padding: 8px 0 0; }
-body[data-level="full"] .settings-tabs button { min-height: 38px; }
+body[data-level="full"] .settings-tabs, body[data-level="full"] .settings-tabs.steps { grid-template-columns: minmax(0, 1fr); align-content: start; justify-content: stretch; padding: 8px 0 0; }
+body[data-level="full"] .settings-tabs button { gap: 12px; min-height: 38px; font-size: inherit; }
+body[data-level="full"] .settings-tabs .icon { width: 20px; height: 20px; }
 body[data-level="full"] .settings .view-body { padding: 10px var(--side) 64px 3px; }
 body[data-level="full"] .settings-foot { grid-column: 2; padding-inline: 0; }
 

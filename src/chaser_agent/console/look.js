@@ -41,50 +41,134 @@
     return svg;
   }
 
-  // --- The stage. One Chaser, moved to wherever there's most room for it. Each state is a loop from the released set;
-  // the next one fades in over the last, and only the one you can see is playing. ---
+  // --- The stage. One Chaser, moved to wherever there's most room for it. It's the released picture in layers: the body, the
+  // head, and what's on its visor (scripts/build_face.py cuts them). Moving a layer costs the graphics card a transform, so it can
+  // blink and look about all day. A film plays only where Chaser is big and walking, and costs a decoder for as long as it does. ---
 
   const file = (name, kind) => `/assets/motion/${name}.${kind}`;
+  const layer = (name) => `/console/face/${name}.webp`;
+  const WALKS = new Set(['tracking', 'approved']);  // the two films where it moves its feet. In the rest it only stands
+  const EYE = 'tracking';  // the one symbol that's an eye: what it opens to look at something
   let shown = '';
-  let front = 0;
-  let change = 0;
-  let frozen = false;
+  let alive = true;  // whether a film may play just now: see `beat` in overlay.js
+  let awake = true;  // whether anybody is there to move for
+  let mood = 'idle';
   let stage = null;  // kept, because the scene it stands in comes off the page while a task is open
+  let face = null;
   const box = () => (stage = stage || document.getElementById('stage'));
-  const films = () => [...box().querySelectorAll('video')];
-  const calm = () => frozen || CALM.matches || look.motion === 'off';
+  const calm = () => CALM.matches || look.motion === 'off';
+  const between01 = (low, high) => low + Math.random() * (high - low);
+  const oneOf = (names) => names[Math.floor(Math.random() * names.length)];
+
+  function build() {
+    if (face || !box()) return face;
+    const made = (tag, className) => { const node = document.createElement(tag); if (className) node.className = className; return node; };
+    const picture = (name, className) => { const node = made('img', className); node.alt = ''; node.src = layer(name); return node; };
+    const [rig, head, mouth] = [made('span', 'rig'), made('span', 'head'), made('span', 'mouth')];
+    const [sign, eye] = [picture('dormant', 'sign'), picture(EYE, 'sign eye')];
+    head.append(picture('head'), sign, eye, mouth);
+    rig.append(picture('body'), head);
+    box().append(rig);
+    face = { rig, head, mouth, sign, eye };
+    return face;
+  }
+
+  // One movement. Each starts and ends at rest, so any of them can follow any other.
+  const EASE = 'cubic-bezier(.3, .1, .2, 1)';
+  const move = (node, frames, ms, more) => (calm() || !awake || document.hidden ? null : node.animate(frames, { duration: ms, easing: EASE, ...more }));
+  const looking = () => shown === EYE || face.rig.classList.contains('open');
+
+  function blink(times) {
+    if (!build()) return;
+    const shut = [{ transform: 'scaleY(1)' }, { transform: 'scaleY(.06)', offset: 0.42 }, { transform: 'scaleY(.06)', offset: 0.55 }, { transform: 'scaleY(1)' }];
+    for (const node of [face.sign, face.eye]) move(node, shut, 190, { iterations: times || 1, easing: 'ease-in-out' });
+  }
+
+  // The head turns, and what's on the visor goes further than the head does: that's what makes it a turn and not a slide.
+  function glance(side, ms) {
+    const turn = (share) => ({ transform: `translateX(${(side * 1.5 * share).toFixed(2)}%) rotate(${(side * 3.6 * share).toFixed(2)}deg)` });
+    const slide = (share) => ({ translate: `${(side * 13 * share).toFixed(1)}% 0` });
+    move(face.head, [turn(0), { ...turn(1), offset: 0.22 }, { ...turn(0.9), offset: 0.74 }, turn(0)], ms);
+    for (const node of [face.sign, face.eye]) move(node, [slide(0), { ...slide(1), offset: 0.16 }, { ...slide(1), offset: 0.7 }, slide(0)], ms);
+  }
+
+  function talk(times, wide) {
+    const open = wide || 0.75;
+    move(face.mouth, [{ transform: 'rotate(5deg) scaleY(0)' }, { transform: `rotate(5deg) scaleY(${open})`, offset: 0.4 }, { transform: 'rotate(5deg) scaleY(.12)' }], 190, { iterations: times, easing: 'ease-in-out' });
+  }
+
+  let opened = 0;
+  const DOES = {
+    look: () => { const side = oneOf([-1, 1]); glance(side, between01(1500, 2300)); if (Math.random() < 0.4) setTimeout(() => blink(), 620); },
+    tilt: () => move(face.head, [{ transform: 'none' }, { transform: `rotate(${oneOf([-6, 6])}deg) translateY(.6%)`, offset: 0.25, }, { transform: 'rotate(0deg)' }], 1500),
+    nod: () => move(face.head, [{ transform: 'none' }, { transform: 'translateY(1.7%) rotate(1.5deg)', offset: 0.3 }, { transform: 'translateY(-.5%)', offset: 0.62 }, { transform: 'none' }], 760),
+    mutter: () => { talk(3 + Math.floor(Math.random() * 3), 0.55); move(face.head, [{ transform: 'none' }, { transform: 'rotate(-2deg)', offset: 0.4 }, { transform: 'none' }], 900); },
+    laugh: () => { talk(5, 1); move(face.head, [{ transform: 'none' }, { transform: 'translateY(-1.4%) rotate(-3deg)', offset: 0.25 }, { transform: 'translateY(.8%) rotate(2deg)', offset: 0.6 }, { transform: 'none' }], 460, { iterations: 2 }); blink(); },
+    // At rest its eye is shut. Now and then it opens it, looks one way and the other, blinks and settles again.
+    peek: () => {
+      if (looking()) { DOES.look(); return; }
+      clearTimeout(opened);
+      face.rig.classList.add('open');
+      const side = oneOf([-1, 1]);
+      setTimeout(() => glance(side, 1300), 420);
+      setTimeout(() => blink(oneOf([1, 1, 2])), 1500);
+      setTimeout(() => glance(-side, 1300), 2000);
+      opened = setTimeout(() => { blink(); setTimeout(() => face.rig.classList.remove('open'), 90); }, 3700);
+    },
+  };
+
+  // [what it might do, the shortest and longest wait before the next, in seconds]. Quiet at rest, livelier while something's going on.
+  const LIFE = {
+    idle: [['peek', 'peek', 'peek', 'tilt', 'mutter'], 6, 14], working: [['look', 'look', 'nod', 'tilt', 'mutter'], 5, 11], listening: [['tilt', 'nod'], 3, 6],
+    speaking: [['nod', 'tilt', 'look'], 2, 5], other: [['look', 'tilt'], 9, 18],
+  };
+  const lifeOf = () => LIFE[mood] || LIFE[{ reading: 'working', opening: 'listening', done: 'idle', noted: 'idle', shown: 'listening' }[mood]] || LIFE.other;
+  let next = 0;
+  let nextBlink = 0;
+  function stir() {
+    clearTimeout(next);
+    clearTimeout(nextBlink);
+    if (calm() || !awake || document.hidden || !build()) return;
+    const [does, low, high] = lifeOf();
+    next = setTimeout(() => { DOES[oneOf(does)](); stir(); }, between01(low, high) * 1000);
+    const lids = () => { nextBlink = setTimeout(() => { if (looking() || mood !== 'idle') blink(Math.random() < 0.16 ? 2 : 1); lids(); }, between01(2.8, 6.8) * 1000); };
+    lids();
+  }
 
   function show(name, again) {
     if (name === shown && !again) return;
+    const change = shown && name !== shown;
     shown = name;
-    const mine = change += 1;
-    const [still, pair] = [box().querySelector('img'), films()];
-    still.src = file(name, 'png');
+    box().querySelector(':scope > img').src = file(name, 'png');  // what's there if the layers can't load
     box().dataset.state = name;
-    if (calm()) { for (const film of pair) { film.classList.remove('on'); film.pause(); } return; }
-    const next = pair[1 - front];
-    const last = pair[front];
-    next.onloadeddata = () => {
-      if (mine !== change) return;
-      play(next);  // moving the stage pauses a film that was still loading
-      front = 1 - front;
-      next.classList.add('on');
-      last.classList.remove('on');
-      setTimeout(() => { if (mine === change) last.pause(); }, 600);
-    };
-    next.src = file(name, 'mp4');
-    play(next);
+    if (build()) {
+      clearTimeout(opened);
+      face.rig.classList.remove('open');
+      // A new symbol comes in on a blink.
+      if (change) blink();
+      setTimeout(() => { face.sign.src = layer(shown); }, change && !calm() ? 85 : 0);
+    }
+    walk();
   }
 
-  function play(film) { if (!document.hidden && !calm()) film.play().catch(() => {}); }
+  // Walking, on film, where Chaser is big enough to have feet.
+  function walk() {
+    const film = box().querySelector('video');
+    const on = () => box().parentNode && box().parentNode.id !== 'toggle' && alive && WALKS.has(shown) && !calm() && !document.hidden;
+    if (!on()) { film.classList.remove('on'); film.pause(); return; }
+    if (!film.src.endsWith(file(shown, 'mp4'))) { film.classList.remove('on'); film.src = file(shown, 'mp4'); }
+    film.play().then(() => { if (on()) film.classList.add('on'); else film.pause(); }, () => {});
+  }
+
+  function live(on) { if (on !== alive) { alive = on; walk(); } }
 
   function place(host) {
     if (!box() || box().parentNode === host) return;
     host.prepend(box());  // taking a film out of the page pauses it
-    for (const film of films()) if (film.classList.contains('on')) play(film);
+    walk();
   }
 
-  document.addEventListener('visibilitychange', () => { for (const film of films()) if (document.hidden) film.pause(); else if (film.classList.contains('on')) play(film); });
+  document.addEventListener('visibilitychange', () => { walk(); stir(); });
 
   // --- The side panels: full, icons only or hidden. Drag the edge, press the button, or use the keys. The sizes and the
   // points where it snaps are Personal Command's, so it feels the same in both. ---
@@ -187,6 +271,7 @@
       press.addEventListener('click', () => flip(side));
     }
     draw();
+    stir();
   });
   window.addEventListener('resize', draw);
   document.addEventListener('keydown', (event) => {
@@ -198,8 +283,14 @@
   window.chaserLook = {
     icon, THEMES,
     get: () => ({ ...look }),
-    set(value) { look = { ...look, ...value }; keep(LOOK_KEY, look); paint(); show(shown || 'dormant', true); },
-    stage: { show, place, freeze(on) { if (on !== frozen) { frozen = on; show(shown || 'dormant', true); } } },
+    set(value) { look = { ...look, ...value }; keep(LOOK_KEY, look); paint(); show(shown || 'dormant', true); stir(); },
+    stage: {
+      show, place, live, calm,
+      // What it's doing decides how lively it is. The same mood again changes nothing, so its next move still comes when it was going to.
+      mood(name) { if (name !== mood) { mood = name; stir(); } },
+      awake(on) { if (on !== awake) { awake = on; stir(); } },
+      do(name) { if (build() && !calm()) DOES[name](); },
+    },
     sides: { rightOpen: () => sides.right !== 'hidden', reset: () => settle({ left: 'full', leftWidth: LEFT.base, right: 'full', rightWidth: RIGHT.base }), watch: (act) => watching.push(act) },
   };
 })();

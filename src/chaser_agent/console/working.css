@@ -1,0 +1,69 @@
+/* Working now, and setup from what's already here. Space, type and one mark of colour separate things, not boxes. */
+
+.menu b.live-count { color: var(--live); }
+.help { margin-top: 18px; padding: 4px 0 6px 18px; box-shadow: inset 3px 0 var(--live); }
+.help > h3 { color: var(--live); }
+.place { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); gap: 2px 16px; align-items: baseline; padding: 7px 0; }
+.place b { font-weight: 580; overflow-wrap: anywhere; }
+.place span { color: var(--mute); font-size: .9375rem; font-variant-numeric: tabular-nums; }
+.place[data-old="yes"] b { color: var(--mute); }
+.help-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 28px; align-items: center; padding: 10px 0; }
+.help-row b { display: block; font-size: 1.0625rem; font-weight: 580; line-height: 1.34; overflow-wrap: anywhere; }
+.help-row span { display: block; max-width: 66ch; margin-top: 2px; color: var(--mute); font-size: .875rem; line-height: 1.45; }
+.crew > h3 { font-size: 1.1875rem; }
+.task-head { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 0 12px; align-items: baseline; width: 100%; padding: 8px 0; }
+.task-head .mark { align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--live); }
+.task[data-state="needs"] .mark { background: var(--ask); }
+.task[data-state="failed"] .mark { background: var(--stop); }
+.task[data-state="silent"] .mark { background: none; box-shadow: inset 0 0 0 2px var(--mute); }
+.task[data-state="finished"] .mark { border-radius: 1px; background: var(--accent); }
+.task-head b { overflow: hidden; font-weight: 520; text-overflow: ellipsis; white-space: nowrap; }
+.task.open .task-head b { font-weight: 620; white-space: normal; overflow-wrap: anywhere; }
+.task-head small { color: var(--mute); font-variant-numeric: tabular-nums; }
+.task-head small.still { color: var(--ask); }
+.task-head:hover b { color: var(--accent); }
+.task-more { display: none; padding: 2px 0 14px 20px; }
+.task.open .task-more { display: block; }
+.task-more .quiet { margin-bottom: 8px; overflow-wrap: anywhere; }
+.rest > summary { padding: 8px 0 8px 20px; color: var(--mute); cursor: pointer; }
+.rest > summary:hover { color: var(--accent); }
+.command { margin: 10px 0 8px; padding: 12px 14px; border-radius: 6px; background: var(--hover); color: var(--soft); font: .8125rem/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* --- Setup from what's already here. --- */
+.quicker { margin-top: 22px; padding-bottom: 6px; }
+.quick-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 4px 24px; margin-top: 8px; }
+.quick { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 0 12px; align-items: start; padding: 10px 0; }
+.quick .icon { width: 22px; height: 22px; color: var(--accent); }
+.quick b { display: block; font-weight: 600; }
+.quick small { display: block; color: var(--mute); font-size: .875rem; line-height: 1.4; }
+.quick:hover b { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+.quick-open:not(:empty) { padding: 8px 0 4px 34px; }
+.quick-open > * + *, .quick-open .control { margin-top: 10px; }
+.found { display: flex; align-items: baseline; gap: 10px; padding: 5px 0; cursor: pointer; }
+.found input { align-self: center; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.found b { font-weight: 540; }
+.found small { color: var(--mute); }
+.use-name { margin-top: 8px; font-size: .875rem; }
+
+/* --- What Chaser is connected to: one quiet line, and the detail when you press it. --- */
+.synergy-strip { flex: none; margin: 0 20px 8px; font-size: .8125rem; }
+body[data-level="full"] .synergy-strip { margin-inline: var(--side); }
+.chat.fresh .synergy-strip:not([hidden]) ~ .composer { margin-top: 0 !important; }
+.chat.fresh .synergy-strip { margin-top: 8px; }
+.synergy-line { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 0; color: var(--mute); }
+.synergy-line > i, .synergy-app i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--live); }
+.synergy-line span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.synergy-line small { flex: none; margin-left: auto; font-size: .75rem; }
+.synergy-line small.is-alert { color: var(--stop); font-weight: 600; }
+.synergy-line .icon { flex: none; width: 14px; height: 14px; }
+.synergy-line[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.synergy-line:hover { color: var(--text); }
+.synergy-body { display: grid; gap: 4px; padding: 6px 0 4px; }
+.synergy-app { display: grid; grid-template-columns: 6px auto minmax(0, 1fr); gap: 8px; align-items: center; color: var(--mute); }
+.synergy-app:not(.is-live) i { background: var(--line-2); }
+.synergy-app.is-live strong { color: var(--text); }
+.synergy-app strong { font-weight: 560; white-space: nowrap; }
+.synergy-app small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+body[data-count="working"]:is([data-level="bar"], [data-level="panel"], [data-level="full"]) #state-text:hover { cursor: pointer; text-decoration: underline; text-underline-offset: 4px; }
+.others[data-state="working"] b { color: var(--live); }

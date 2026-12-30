@@ -140,6 +140,22 @@ def test_registered_but_ungranted_tool_is_denied(tmp_path: Path) -> None:
     assert "tool_not_granted" in harness.reasoner.requests[1]["transcript"]
 
 
+def test_a_words_only_task_has_no_tools_and_refuses_every_one_it_asks_for(tmp_path: Path) -> None:
+    asked = [reply("try", tool(name, **args)) for name, args in (("probe_read", {"q": "a"}), ("probe_write", {"v": "b"}))]
+    harness = Harness(tmp_path, [asked[0], reply("ok", final("From your words.")), asked[1], reply("ok", final("Still words."))])
+    # Bypass skips approvals, so it would show up here if anything had been granted.
+    session = harness.runtime.create_session("Rewrite this", words_only=True, permission_mode="bypass")
+    harness.runtime.wait(session["id"])
+    snapshot = harness.runtime.snapshot(session["id"])
+    assert (snapshot["status"], snapshot["final_answer"], snapshot["grants"], snapshot["words_only"]) == ("finished", "From your words.", [], True)
+    assert snapshot["denied_calls"] == 1 and "tool_not_granted" in harness.reasoner.requests[1]["transcript"]
+    assert "probe_read" not in harness.reasoner.requests[0]["system"] and "words only" in harness.reasoner.requests[0]["system"]
+    harness.runtime.send_message(session["id"], "Now save it")   # A later message can't bring a tool back.
+    harness.runtime.wait(session["id"])
+    snapshot = harness.runtime.snapshot(session["id"])
+    assert (snapshot["final_answer"], snapshot["grants"], snapshot["denied_calls"], harness.calls) == ("Still words.", [], 2, [])
+
+
 def test_bad_arguments_are_denied_before_the_tool_runs(tmp_path: Path) -> None:
     harness = Harness(tmp_path, [reply("read", tool("probe_read", q="a", extra=1)), reply("ok", final())])
     harness.run()
@@ -180,6 +196,7 @@ def test_an_unavailable_route_fails_plainly_with_no_silent_fallback(tmp_path: Pa
             raise ReasonerUnavailable("route_error", "usage limit reached")
 
     runtime = AgentRuntime(tmp_path, toolbox=Toolbox(), reasoners=[Down()])
+    runtime.retry_waits = ()  # Trying again has its own tests, in test_route_recovery.py.
     runtime.add_workflow(WorkflowSpec("general", "General", "Help.", frozenset()))
     session = runtime.create_session("Hello")
     runtime.wait(session["id"])

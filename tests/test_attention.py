@@ -55,6 +55,41 @@ def test_a_report_goes_stale_and_takes_its_file_with_it() -> None:
     assert list(attention.folder().glob("*.json")) == []
 
 
+def _states(now: float) -> list[tuple[str, str, float]]:
+    return [(row["kind"], row["state"], row["heard"]) for row in attention.reported(now=now)]
+
+
+def test_an_agent_that_goes_quiet_is_never_shown_as_working_or_idle() -> None:
+    attention.report("codex", "one", "working", "Working in shop", now=1000.0)
+    assert _states(1000.0 + attention.QUIET_AFTER) == [("working", "working", 1000.0)]
+    assert _states(1000.0 + attention.QUIET_AFTER + 1) == [("working", "silent", 1000.0)]  # with when it was last heard from
+    assert _states(1000.0 + 3 * 3600) == [("working", "silent", 1000.0)]  # and it doesn't just vanish, which would look like nothing was on
+    attention.report("codex", "one", "working", "Working in shop", every=20, now=5000.0)
+    assert _states(5000.0 + 89)[0][1] == "working" and _states(5000.0 + 91)[0][1] == "silent"  # it promised a word every 20 seconds
+    attention.report("codex", "one", "approval", "Needs your yes", now=9000.0)
+    assert _states(9000.0 + 29 * 60) == [("approval", "needs", 9000.0)]  # waiting for you is quiet by nature
+
+
+def test_what_happened_stands_whoever_goes_quiet() -> None:
+    attention.report("codex", "one", "failed", "Couldn't build", every=10, now=1000.0)
+    attention.report("codex", "two", "finished", "Built", every=10, now=1000.0)
+    assert {state for _, state, _ in _states(1000.0 + 600)} == {"failed", "finished"}
+
+
+def test_a_connected_programs_beat_speaks_for_every_report_it_left(own_home: Path) -> None:
+    beat = attention.beat_file("desk")
+    beat.parent.mkdir(parents=True)
+    attention.report("codex", "one", "approval", "Needs your yes", via="desk", now=1000.0)
+    attention.report("hermes", "two", "working", "Working", via="desk", now=1000.0)
+    assert {row[1] for row in _states(1001.0)} == {"silent"}  # it says somebody carries it, and nobody does
+    beat.write_text(json.dumps({"source": "desk", "at": 1700.0, "every": 10}), encoding="utf-8")
+    assert {row[1] for row in _states(1744.0)} == {"needs", "working"}  # still there, however old its reports are
+    assert {(row[1], row[2]) for row in _states(1746.0)} == {("silent", 1700.0)}
+    for broken in ("", "[]", '{"at": "soon"}', "{}", "x" * 2000, json.dumps({"at": 10 ** 12})):
+        beat.write_text(broken, encoding="utf-8")
+        assert {row[1] for row in _states(1701.0)} == {"silent"}
+
+
 def test_nobody_else_can_speak_as_chaser() -> None:
     with pytest.raises(ValueError):
         attention.report("chaser", "one", "approval", "Say yes")
@@ -124,6 +159,12 @@ def test_claude_code_waiting_then_answered_then_done() -> None:
     assert attention.reported() == []
 
 
+def test_a_turn_that_ended_on_an_error_is_a_failure_not_a_finish() -> None:
+    attention.from_hook("claude-code", _claude("StopFailure", error="PRIVATE WORDS"))
+    assert [(r["state"], r["title"]) for r in attention.reported()] == [("failed", "Stopped on an error in web-shop")]
+    assert "PRIVATE" not in next(attention.folder().glob("*.json")).read_text(encoding="utf-8")
+
+
 def test_a_hook_keeps_that_it_waits_and_never_what_was_said() -> None:
     attention.from_hook("claude-code", _claude("Notification", notification_type="idle_prompt"))
     attention.from_hook("codex", {"type": "agent-turn-complete", "thread-id": "t", "cwd": "/home/me/api", "input-messages": ["PRIVATE WORDS"], "last-assistant-message": "PRIVATE WORDS"})
@@ -151,7 +192,7 @@ def test_a_hook_command_never_fails_the_agent_that_ran_it(monkeypatch: pytest.Mo
 def test_the_suggested_setup_is_valid_and_only_shown(capsys: pytest.CaptureFixture[str], own_home: Path) -> None:
     assert chaser_cli.main(["attention", "setup", "claude-code"]) == 0
     hooks = json.loads(capsys.readouterr().out)["hooks"]
-    assert set(hooks) == {"Notification", "UserPromptSubmit", "Stop", "SessionEnd"}
+    assert set(hooks) == {"Notification", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd"}
     assert all(entry["command"] == "chaser attention hook claude-code" and entry["async"] for rows in hooks.values() for row in rows for entry in row["hooks"])
     assert not own_home.exists() or not any(own_home.iterdir())
 
@@ -171,6 +212,18 @@ def test_chasers_own_question_sits_beside_another_agents(runtime: AgentRuntime) 
     assert found["labels"] == {"chaser": "Chaser", "codex": "Codex"}
 
 
+def test_what_failed_comes_after_what_waits_and_silence_is_counted_apart(runtime: AgentRuntime) -> None:
+    now = time.time()
+    attention.report("codex", "a", "finished", "Done", now=now)
+    attention.report("codex", "b", "working", "Long gone", now=now - 3600)
+    attention.report("codex", "c", "failed", "Couldn't build", now=now)
+    attention.report("codex", "d", "working", "Working", now=now)
+    attention.report("codex", "e", "question", "Which one?", now=now)
+    found = attention.overview(runtime)
+    assert [row["state"] for row in found["items"]] == ["needs", "failed", "working", "silent", "finished"]
+    assert [found[name] for name in ("waiting", "failed", "working", "silent")] == [1, 1, 1, 1]
+
+
 def test_an_ended_task_is_news_once_and_a_stopped_one_is_not(tmp_path: Path, runtime: AgentRuntime, monkeypatch: pytest.MonkeyPatch) -> None:
     done = json.dumps({"thought": "Done.", "actions": [{"type": "final", "answer": "Blue."}]})
     made = AgentRuntime(tmp_path / "other", toolbox=Toolbox(), reasoners=[ScriptedReasoner([done])])
@@ -179,6 +232,7 @@ def test_an_ended_task_is_news_once_and_a_stopped_one_is_not(tmp_path: Path, run
     made.wait(session["id"])
     news = attention.overview(made)["just_ended"]
     assert [(row["words"], row["title"]) for row in news] == [("Finished", "Pick a colour")] and news[0]["key"].startswith(session["id"])
+    assert (news[0]["state"], news[0]["session"]) == ("finished", session["id"])
     monkeypatch.setattr(attention, "NEWS_FOR", 0)
     assert attention.overview(made)["just_ended"] == []
     monkeypatch.setattr(attention, "NEWS_FOR", 180)
@@ -186,6 +240,23 @@ def test_an_ended_task_is_news_once_and_a_stopped_one_is_not(tmp_path: Path, run
     runtime.wait(asked["id"])
     runtime.cancel(asked["id"])
     assert attention.overview(runtime)["just_ended"] == []
+
+
+def test_a_task_with_an_action_nobody_can_vouch_for_ends_as_not_sure() -> None:
+    call = {"words": "Send the price list", "check": "Look in Sent.", "state": "unsure"}
+    rows = [{"id": name, "title": "Prices", "status": status, "updated_at": time.time()} for name, status in (("a", "finished"), ("b", "failed"), ("c", "finished"), ("d", "finished"))]
+    calls = {"a": [call], "b": [call], "c": [{**call, "state": "arrived"}], "d": None}
+
+    class Ended:
+        def list_sessions(self) -> list[dict]:
+            return rows
+
+        def snapshot(self, session_id: str) -> dict:
+            return {"unsure_calls": calls[session_id]} if calls[session_id] is not None else {}
+
+    news = attention._just_ended(Ended())
+    assert [(row["state"], row["words"]) for row in news] == [("unknown", "Not sure it went")] * 2 + [("finished", "Finished")] * 2
+    assert news[0]["title"] == "Send the price list. Look in Sent." and news[2]["title"] == "Prices"  # it says what to look at, and once you've said, it's an ordinary ending
 
 
 def test_a_packs_source_joins_the_list_and_its_faults_stay_its_own(runtime: AgentRuntime) -> None:

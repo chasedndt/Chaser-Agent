@@ -61,7 +61,10 @@ class Page:
     def _exact(self, count: int) -> bytes:
         out = b""
         while len(out) < count:
-            out += self.socket.recv(count - len(out))
+            part = self.socket.recv(count - len(out))
+            if not part:
+                raise ConnectionError("The browser closed the connection")
+            out += part
         return out
 
     def call(self, method: str, **params: object) -> dict:

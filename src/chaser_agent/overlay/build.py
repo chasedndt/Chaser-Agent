@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 NATIVE = Path(__file__).resolve().parent / "native"
+SOURCES = ("ChaserKeys.cs", "ChaserRest.cs", "ChaserPoint.cs", "ChaserOverlay.cs")
 EXE = "ChaserOverlay.exe"
 MANAGED = ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll")
 LOADER = "WebView2Loader.dll"
@@ -98,10 +99,10 @@ def build(target: Path, *, webview2: Path | None = None, picture: Path = PICTURE
         command = [str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/warn:4", f"/out:{work / EXE}",
                    f"/win32manifest:{NATIVE / 'app.manifest'}", *(f"/reference:{name}" for name in REFERENCES),
                    *(f"/reference:{work / name}" for name in MANAGED), f"/reference:{csc.parent / 'WPF' / 'System.Speech.dll'}",
-                   str(NATIVE / "ChaserKeys.cs"), str(NATIVE / "ChaserOverlay.cs")]
+                   *(str(NATIVE / name) for name in SOURCES)]
         _run(command)
         if picture.is_file():  # the first build draws the icon the second one carries
-            _run([*command[:-1], f"/win32icon:{icon(work, work / EXE, picture)}", command[-1]])
+            _run([*command, f"/win32icon:{icon(work, work / EXE, picture)}"])
         for name in (*needed, EXE):
             shutil.copy2(work / name, target / name)
     shutil.copy2(NATIVE / LICENCE, target / LICENCE)  # Microsoft's terms ask for it beside the libraries

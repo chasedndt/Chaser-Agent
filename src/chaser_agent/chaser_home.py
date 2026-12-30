@@ -6,6 +6,7 @@ the ChaseOS Cloud key is kept separately and encrypted (see cloud_key.py).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -20,7 +21,7 @@ DEFAULT_MEMORY_LIMIT_MB = 1500
 DEFAULT_SHORTCUTS = {"stop": "Ctrl+Alt+Pause", "stop_fallback": "Ctrl+Alt+Shift+S", "take_over": "Ctrl+Alt+Shift+T", "summon": "Ctrl+Alt+Shift+C",
                      "talk": "Ctrl+Win"}
 FIELDS = {"data_dir", "port", "packs", "reviewer", "memory_limit_mb", "shortcuts", "onboarded_at", "provider", "model", "base_url", "channels", "voice_model_dir", "reserves", "limits", "mcp_servers",
-          "browser", "blocked_tools", "voice"}
+          "browser", "blocked_tools", "voice", "separate_approver", "watch", "projects", "sessions"}
 
 
 @lru_cache(maxsize=1)
@@ -41,6 +42,14 @@ def private_copy() -> dict[str, Any]:
     return {"home": folder, "port": port} if folder.is_absolute() and 1024 <= port <= 65535 else {}
 
 
+def code_stamp() -> str:
+    """Which copy of the code this is, from its files' names, sizes and times. The service says the one it started
+    from, so opening Chaser after an update can tell that the service still running is the old one."""
+    source = Path(__file__).resolve().parent
+    seen = sorted((path.relative_to(source).as_posix(), path.stat().st_size, path.stat().st_mtime_ns) for path in source.rglob("*.py"))
+    return hashlib.sha256(json.dumps(seen).encode("utf-8")).hexdigest()[:16]
+
+
 def home() -> Path:
     """%LOCALAPPDATA%\\ChaserAgent on Windows, ~/.chaser-agent elsewhere, or CHASER_AGENT_HOME. A private copy has its own."""
     if private_copy():
@@ -56,7 +65,7 @@ def defaults() -> dict[str, Any]:
     return {"data_dir": str(home() / "data"), "port": private_copy().get("port", DEFAULT_PORT), "packs": [], "reviewer": "",
             "memory_limit_mb": DEFAULT_MEMORY_LIMIT_MB, "shortcuts": dict(DEFAULT_SHORTCUTS), "onboarded_at": None,
             "provider": "", "model": "", "base_url": "", "channels": {}, "voice_model_dir": "", "reserves": [], "limits": {}, "mcp_servers": {},
-            "browser": {}, "blocked_tools": [], "voice": {}}
+            "browser": {}, "blocked_tools": [], "voice": {}, "separate_approver": False, "watch": {}}
 
 
 def settings_path() -> Path:
