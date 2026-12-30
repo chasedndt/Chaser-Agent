@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Chaser tells you when a new version is out, and links to it from Settings, About. It asks the public release page once a day, sends nothing about you or your computer, and never installs anything itself. You can turn it off there.
+
 ## 0.2.0
 
 **New**
@@ -9,7 +13,7 @@
 - What's running on each of your computers, when ChaseOS connects them: how many tasks are working, waiting or stuck, and when each computer was last heard from. You can ask Chaser about it too.
 - A ring round Chaser that's always there: dim at rest, moving while something works, orange when something needs you, red when something fails.
 - Reminders and goals, in your own words.
-- Point at something, or drop Chaser on it, and say what you want done. If it can't tell what's underneath, it says so instead of guessing.
+- Point at something on screen, or drop Chaser on it. This one is early: it can miss what's underneath, and then it says so instead of guessing.
 - Other programs on your computer can connect to Chaser, report their work and take an instruction you send.
 - Up to four backup models behind your main one. A backup that costs money is never used unless you allow it.
 

@@ -4,7 +4,7 @@ Chaser is a personal agent for your Windows computer. You tell it what you want,
 
 ## 1. Install it
 
-Download `Chaser-Setup` from [Releases](https://github.com/chasedndt/Chaser-Agent/releases) and open it. It needs no administrator and installs for you only. To remove it, use Windows Settings, Apps.
+Download `Chaser-Setup` from [Releases](https://github.com/chasedndt/Chaser-Agent/releases) and open it. It needs no administrator and installs for you only. To remove it, use Windows Settings, Apps. Chaser tells you when a new version is out. Run the new installer over the old one, and your settings stay.
 
 Setup then asks five things: your name, whether Chaser may remember, how it should look, what powers it, and the keys you want to hold when you talk.
 
