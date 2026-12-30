@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from chaser_agent.agent.tooling import AgentTool, Need, ToolContext, ToolFailure
+from chaser_agent.agent.acting import Carried, Target, digest_of
+from chaser_agent.agent.tooling import AgentTool, Need, OutcomeUnknown, ToolContext, ToolFailure
 from chaser_agent.browser.driver import Browser, PageProblem, find_browser
 from chaser_agent.browser.link import CommandFailed, LinkLost
 from chaser_agent.browser.rules import SiteRefused, SiteRules, always_asks, check_address, private_field, site_of
@@ -143,6 +145,36 @@ class WebTools:
         self.rules.set(site, "allow", decided_by)
         return f"{site} is allowed from now on"
 
+    def _resolve(self, args: dict[str, Any], context: ToolContext) -> Target:
+        """What a press or a send would do this moment: what's pressed, on which page, where its form goes and what's filled in.
+
+        A recipient the page shows only as text or a tag, rather than in a field, isn't seen."""
+        try:
+            found = self.browser.filled(context.session_id, args["ref"], context.cancel)
+        except (PageProblem, CommandFailed, LinkLost) as exc:
+            raise ToolDenied("stale_page", f"{exc} The page as it is now couldn't be checked") from exc
+
+        def place(address: str) -> str:
+            parts = urlsplit(address)
+            return f"{parts.netloc}{parts.path.rstrip('/')}"
+
+        page, form = found["url"], str(found.get("to") or "")
+        to = f"“{_short(found['name']) or 'something without a name'}” on {place(page)}"
+        if form and place(form) != place(page):
+            to += f", which sends to {place(form)}"
+        carries: dict[str, Carried] = {}
+        for field in found["fields"]:
+            if private_field(field):
+                continue  # The person typed that, and it's theirs alone.
+            name = field["name"] or "a field without a name"
+            count = sum(one == name or one.startswith(f"{name} (") for one in carries)
+            name = f"{name} ({count + 1})" if count else name
+            carries[name] = Carried(name, digest_of(field["all"]), _short(field["all"], 80))
+        if "text" in args:
+            carries["What it types"] = Carried("What it types", digest_of(args["text"]), _short(args["text"], 80))
+        carries["The page's address"] = Carried("The page's address", digest_of(page))
+        return Target((to,), "", tuple(carries.values()), whole=True)
+
     # --- Doing it -------------------------------------------------------------------------------------------
 
     def _view(self, context: ToolContext) -> str:
@@ -165,15 +197,21 @@ class WebTools:
 
     def _do(self, act: Any) -> Any:
         def handler(args: dict[str, Any], context: ToolContext) -> str:
+            self.browser.acted.discard(context.session_id)
+
+            def failure(words: str) -> ToolFailure:
+                """Once a press the person was asked about has left for the page, a fault says nothing about whether it worked."""
+                return (OutcomeUnknown if context.target is not None and context.session_id in self.browser.acted else ToolFailure)(words)
+
             try:
                 act(args, context)
                 return self._view(context)
             except PageProblem as exc:
-                raise ToolFailure(str(exc)) from exc
+                raise failure(str(exc)) from None
             except CommandFailed as exc:
-                raise ToolFailure("Stopped." if context.cancel.is_set() else f"The browser couldn't do that: {exc}") from exc
+                raise failure("Stopped." if context.cancel.is_set() else f"The browser couldn't do that: {exc}") from None
             except LinkLost as exc:
-                raise ToolFailure(f"{exc} Open the page again to carry on.") from exc
+                raise failure(f"{exc} Open the page again to carry on.") from None
 
         return handler
 
@@ -184,6 +222,7 @@ class WebTools:
             return AgentTool(
                 tool_id=name, description=description, parameters={"properties": properties, "required": required}, side_effect_class=effect,  # type: ignore[arg-type]
                 handler=self._do(act), requires_approval=True, need=need, on_approved=self._approved, toolset="browser", label=label, ask_label=ask, max_calls_per_session=80,
+                resolve=self._resolve if name in {"browser_press", "browser_type"} else None,
             )
 
         return [

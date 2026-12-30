@@ -20,14 +20,17 @@ namespace Chaser.Overlay
         int stage;  // 0 waiting, 1 just pressed, 2 talking, 3 given way until every key is up
         long since;
 
-        /// <summary>What to do now: "down", "up" or "cancel", each with the moment it happened.</summary>
+        /// <summary>
+        /// What to do now: "down", "up" or "cancel", each with the moment it happened. "near" comes first, the moment they're all down,
+        /// so you see them answer before anything opens. "far" means it came to nothing.
+        /// </summary>
         public List<KeyValuePair<string, long>> Look(bool all, bool any, bool other, long at)
         {
             var told = new List<KeyValuePair<string, long>>();
-            if (stage == 0) { if (all && !other) { stage = 1; since = at; } else if (other && any) stage = 3; }
+            if (stage == 0) { if (all && !other) { stage = 1; since = at; told.Add(new KeyValuePair<string, long>("near", at)); } else if (other && any) stage = 3; }
             else if (stage == 1)
             {
-                if (other) stage = 3;
+                if (other) { told.Add(new KeyValuePair<string, long>("far", at)); stage = 3; }
                 else if (!all) { told.Add(new KeyValuePair<string, long>("down", since)); told.Add(new KeyValuePair<string, long>("up", at)); stage = 0; }  // a tap
                 else if (at - since >= Settle) { told.Add(new KeyValuePair<string, long>("down", since)); stage = 2; }
             }

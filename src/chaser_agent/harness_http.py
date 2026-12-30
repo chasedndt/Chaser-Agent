@@ -129,7 +129,8 @@ class HarnessHandler(BaseHTTPRequestHandler):
         try:
             runtime = self.server.runtime
             snapshot = runtime.create_session(text, workflow_id=workflow, reasoner_id="auto", title=f"Harness: {workflow}",
-                                              withhold_tools=frozenset(runtime.toolbox.ids()), set_by="harness")
+                                              withhold_tools=frozenset(runtime.toolbox.ids()), set_by="harness",
+                                              started_by={"kind": "program", "name": "An application that uses Chaser Agent as its model"})
             sid = snapshot["id"]
             while time.monotonic() - started < WAIT_SECONDS:
                 runtime.wait(sid, timeout=2.0)

@@ -18,14 +18,16 @@ from collections import deque
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import urlsplit
 
-from chaser_agent import agent_http
+from chaser_agent import agent_http, chaser_home
 from chaser_agent.hud_runtime import HudBridge, HudUnavailable
 from chaser_agent.local_acl import assert_private_runtime_path
 from chaser_agent.local_voice import MAX_SPEECH_CHARS, MAX_WAV_BYTES, VOICE_ID, WarmPocketAlbaVoice, VoiceBusy, VoiceGenerationFailed
 from chaser_agent.run_artifacts import build_run_log, write_artifact_set
 from chaser_agent.schemas import SourceInput
+from chaser_agent.service_record import keep_to_itself
 from chaser_agent.source_card import (
     build_source_card_artifacts,
     source_id_for_path,
@@ -34,6 +36,10 @@ from chaser_agent.source_card import (
 
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+# The operator's token opens everything except the model's seat. The reasoner token opens only that, so a harness that
+# answers as the model can't also read the session, start work or approve what it asked for.
+REASONER_TOKEN = "reasoner-token"
+REASONER_ROUTES = "/v1/agent/reasoner/"
 MAX_BODY_BYTES = 262_144
 # Signed-in session messages may carry up to four 3 MB images as base64.
 MAX_IMAGE_BODY_BYTES = 18 * 1024 * 1024
@@ -110,13 +116,13 @@ def _run_integrity_state(folder: Path, run_id: str) -> str:
     return "verified"
 
 
-def load_or_create_token(data_dir: Path) -> tuple[str, Path]:
+def load_or_create_token(data_dir: Path, name: str = "control-token") -> tuple[str, Path]:
     """Keep the bearer token outside the repository and never print its value."""
     if data_dir.is_symlink():
         raise ValueError("Data directory must not be a symlink")
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     assert_private_runtime_path(data_dir)
-    token_path = data_dir / "control-token"
+    token_path = data_dir / name
     if token_path.is_symlink():
         raise ValueError("Token file must not be a symlink")
     if token_path.exists():
@@ -174,6 +180,7 @@ class SlidingWindowLimiter:
 class LocalHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64  # Python lets 5 wait, and a busy computer then refuses its own page
+    allow_reuse_address = False  # keep_to_itself decides, because "reuse" means something else on Windows.
 
     def __init__(
         self,
@@ -204,6 +211,7 @@ class LocalHTTPServer(ThreadingHTTPServer):
         self.run_root.mkdir(exist_ok=True, mode=0o700)
         assert_private_runtime_path(self.run_root)
         self.token = token
+        self.reasoner_token = load_or_create_token(data_dir, REASONER_TOKEN)[0] if agent is not None else None
         self.limiter = SlidingWindowLimiter()
         # A running agent exchanges far more requests than one person pressing buttons.
         self.agent_limiter = SlidingWindowLimiter(limit=240)
@@ -215,8 +223,15 @@ class LocalHTTPServer(ThreadingHTTPServer):
         super().__init__((LOOPBACK_HOST, port), LocalRequestHandler)
         self.allowed_origins = {f"http://{LOOPBACK_HOST}:{self.server_port}"}
         self.allowed_origins.update(validated_origins)
+        self.build = chaser_home.code_stamp()  # read now: an update changes the files under a running service
         if self.voice is not None:
             self.voice.prewarm()
+
+    def server_bind(self) -> None:
+        keep_to_itself(self.socket)
+        TCPServer.server_bind(self)
+        # HTTPServer would look this computer's name up here, which can take seconds and is never used.
+        self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, client_address) -> None:
         if not self._client_slots.acquire(blocking=False):
@@ -341,7 +356,12 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
     def _authorized(self) -> bool:
         authorizations = self.headers.get_all("Authorization", [])
         provided = authorizations[0] if len(authorizations) == 1 else ""
-        if hmac.compare_digest(provided, f"Bearer {self.server.token}"):
+        operator = hmac.compare_digest(provided.encode("utf-8", "replace"), f"Bearer {self.server.token}".encode())
+        reasoner = self.server.reasoner_token is not None and hmac.compare_digest(
+            provided.encode("utf-8", "replace"), f"Bearer {self.server.reasoner_token}".encode())
+        reasoner_route = urlsplit(self.path).path.startswith(REASONER_ROUTES)
+        if (reasoner if reasoner_route else operator):
+            self.authenticated_as = "reasoner_token" if reasoner_route else "operator_token"
             return True
         if self.command == "POST":
             # On Windows, replying while a small body is still in flight can
@@ -354,6 +374,9 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
                 except (TimeoutError, OSError):
                     pass
             self.close_connection = True
+        if operator or reasoner:
+            self._error(403, "wrong_credential", "The reasoner token is only for answering as the model, and the control token is for everything else")
+            return False
         self._reply(
             401,
             {"error": {"code": "unauthorized", "message": "Local bearer token required"}},
@@ -400,6 +423,7 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
                     "voice": "configured_local" if self.server.voice else "not_connected",
                     "voice_runtime": self.server.voice.runtime_state() if self.server.voice else "disabled",
                     "agent": "ready" if self.server.agent else "not_configured",
+                    "build": self.server.build,
                 },
             )
             return

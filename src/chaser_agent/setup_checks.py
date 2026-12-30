@@ -6,6 +6,7 @@ was found and, when something is missing, the one thing to do about it. The key 
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
@@ -43,7 +44,7 @@ def gateway_health(port: int, timeout: float = 1.5) -> dict[str, Any] | None:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health", timeout=timeout) as response:  # noqa: S310 - loopback
             value = json.loads(response.read().decode("utf-8"))
             return value if isinstance(value, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return None
 
 
@@ -54,6 +55,12 @@ def port_free(port: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def on_port(port: int, patience: float = 20) -> dict[str, Any] | None:
+    """The health answer of whatever holds the port, given time to answer. A busy computer can take many seconds,
+    and reading that as "not running" once left the old service alive through an update."""
+    return None if port_free(port) else gateway_health(port, timeout=patience)
 
 
 def make_private_folder(folder: Path) -> None:

@@ -125,7 +125,7 @@ def _format_receipt(event: dict[str, Any]) -> str:
 
 
 def _format_digest(event: dict[str, Any], line_limit: int = 180) -> str:
-    label = _event_role(event) or _event_kind(event) or "event"
+    label = "another agent, not the user" if event.get("from_agent") else _event_role(event) or _event_kind(event) or "event"
     detail = _single_line(_extract_text(event), line_limit)
     return f"- {label}: {detail}"
 

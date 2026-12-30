@@ -40,6 +40,10 @@ WORK_FOR = ("owner", "client", "sale")
 MACHINES = ("own", "hosted")
 # A route that stops for one of these has run out of allowance, not broken: the next tier takes the job.
 LIMIT_CODES = frozenset({"plan_limit", "out_of_credits", "rate_limited"})
+# These charge for each reply.
+PAID = frozenset({API_KEY, CLOUD})
+# The only kinds known to charge nothing extra. A job that may not pay uses these and no other.
+FREE = frozenset({PLAN, LOCAL, TEST})
 
 
 @dataclass(frozen=True)
@@ -49,6 +53,7 @@ class Job:
     work_for: str = "owner"
     interactive: bool = False
     machine: str = "own"
+    may_pay: bool = True
 
     def __post_init__(self) -> None:
         if self.work_for not in WORK_FOR:
@@ -57,9 +62,11 @@ class Job:
             raise ValueError(f"machine must be one of {', '.join(MACHINES)}")
         if not isinstance(self.interactive, bool):
             raise ValueError("interactive must be true or false")
+        if not isinstance(self.may_pay, bool):
+            raise ValueError("may_pay must be true or false")
 
     @classmethod
-    def from_request(cls, value: Any, *, machine: str = "own", workflow_work_for: str | None = None) -> "Job":
+    def from_request(cls, value: Any, *, machine: str = "own", workflow_work_for: str | None = None, may_pay: bool = True) -> "Job":
         """A caller's job fields. The machine comes from the service, and a workflow can only raise who the work is for."""
         value = value or {}
         if not isinstance(value, dict) or set(value) - {"work_for", "interactive"}:
@@ -67,10 +74,10 @@ class Job:
         work_for = value.get("work_for", "owner")
         if workflow_work_for and work_for == "owner":
             work_for = workflow_work_for
-        return cls(work_for=work_for, interactive=value.get("interactive", False), machine=machine)
+        return cls(work_for=work_for, interactive=value.get("interactive", False), machine=machine, may_pay=may_pay)
 
     def as_record(self) -> dict[str, Any]:
-        return {"work_for": self.work_for, "interactive": self.interactive, "machine": self.machine}
+        return {"work_for": self.work_for, "interactive": self.interactive, "machine": self.machine, **({} if self.may_pay else {"may_pay": False})}
 
 
 @dataclass(frozen=True)
@@ -109,6 +116,10 @@ def route_info(reasoner: Any) -> RouteInfo:
 
 def check(job: Job, route: RouteInfo) -> Decision:
     """May this route answer this job? The reason code goes on the receipt."""
+    if not job.may_pay and route.kind not in FREE:
+        if route.kind in PAID:
+            return Decision(False, "would_cost_money", f"{route.label} costs money, and this job may not spend any.")
+        return Decision(False, "cost_unknown", f"What {route.label} costs isn't known, and this job may not spend any money.")
     if route.kind in (PLAN, UNKNOWN):
         personal = "A personal plan sign-in" if route.kind == PLAN else f"{route.label}, whose sign-in isn't declared,"
         if job.machine != "own":
@@ -188,11 +199,13 @@ def for_job(reasoner: Any, job: Job) -> Any:
 
 
 def choose(reasoners: dict[str, Any], job: Job, *, requested: str = "auto", preferred: str | None = None,
-           after_tier: int | None = None, exclude: frozenset[str] = frozenset()) -> Choice:
+           after_tier: int | None = None, exclude: frozenset[str] = frozenset(), may_pay: bool = True) -> Choice:
     """The first route the guard allows and that is ready, in ladder order.
 
     ``requested`` names one route: it must pass the guard, and a refusal is final (the person asked for that route).
-    ``after_tier`` keeps only later tiers, for a fallback after a route ran out of allowance."""
+    ``after_tier`` keeps only later tiers, for a fallback after a route ran out of allowance.
+    ``may_pay=False`` stops a route that costs money from standing in for a free one that isn't ready. The preferred route is
+    the owner's own pick, so it's never held back, and a job no free route may take still goes to a paid one."""
     passed: list[dict[str, Any]] = []
     if requested != "auto" and after_tier is None:
         reasoner = reasoners[requested]
@@ -207,13 +220,19 @@ def choose(reasoners: dict[str, Any], job: Job, *, requested: str = "auto", pref
             continue
         decision = check(job, route)
         if not decision.allowed:
-            passed.append({"reasoner": route.reasoner_id, "kind": route.kind, "reason": decision.reason})
+            passed.append({"reasoner": route.reasoner_id, "kind": route.kind, "reason": decision.reason,
+                           **({} if job.may_pay else {"detail": decision.explanation})})
             # The main route is refused for this job, but a reserve the person listed behind it may still be allowed.
             for reserve in getattr(reasoner, "reserves", ()):
                 behind = route_info(reserve)
                 allowed = check(job, behind)
                 if allowed.allowed and (after_tier is None or behind.tier > after_tier) and _status(reserve).get("available"):
                     return Choice(reserve, behind, allowed, job, passed)
+            continue
+        free_was_not_ready = any(row["reason"] == "not_ready" and row["kind"] not in PAID for row in passed)
+        if not may_pay and route.kind in PAID and free_was_not_ready and route.reasoner_id != preferred:
+            passed.append({"reasoner": route.reasoner_id, "kind": route.kind, "reason": "would_cost_money",
+                           "detail": "It costs money, so it's used only when you choose it."})
             continue
         reasoner = for_job(reasoner, job)
         state = _status(reasoner)

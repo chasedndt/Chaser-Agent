@@ -36,6 +36,7 @@ if (typeof registerProcessor === 'function') {
     let locked = false;
     let downAt = 0;
     let tapAt = 0;
+    let tapped = false;  // tapped once, and waiting to see whether it's twice
     let sound = null;  // the open microphone
     let words = '';
     let timer = 0;
@@ -66,13 +67,20 @@ if (typeof registerProcessor === 'function') {
       return all.length;
     }
 
-    // Small, Chaser opens up as soon as there's a word to show.
-    function live(sure, maybe) { if (state === 'listening' && write(sure, maybe) && !practice) hud.peek(true); }
+    // Small, Chaser opens up as soon as there's a word to show. The strip has room for them already.
+    function live(sure, maybe) { if (state === 'listening' && write(sure, maybe) && !practice && hud.small()) hud.peek(true); }
 
     const chord = () => ((ears && ears.keys) || '').split('+').map((key) => (key === 'Win' ? 'Windows' : key)).join(' + ');
 
+    // Your talk keys, drawn beside Chaser. They light the moment both are down, fill while the microphone opens, and are full once it can
+    // hear you, so an empty key is never shown as listening. Hands free, there's nothing to hold, so they go.
+    const drawn = [el('span', 'held-keys'), el('span', 'held-keys')];
+    function drawKeys() { if (hud && hud.keycaps && ears && ears.keys) for (const box of drawn) box.replaceChildren(hud.keycaps(ears.keys.split('+'))); }
+    function keysNow(name) { if (name) document.body.dataset.keys = name; else document.body.removeAttribute('data-keys'); if (name) window.chaserOverlay.stir(); }
+
     // `doing` is what Chaser's picture shows at every size: opening, listening, reading or shown.
     function show(name, line, tone) {
+      if (locked || !(state === 'opening' || state === 'listening')) keysNow('');
       hud.top({ state: name, now: line, tone: tone || 'live', doing: state, hint: state !== 'listening' ? '' : locked ? 'Press the tick to finish' : 'Let go to finish', motion: state === 'reading' ? 'compiling' : state === 'shown' ? 'approved' : 'tracking' });
       $('mic').classList.toggle('on', state === 'listening');
       $('talk-cancel').hidden = false;
@@ -91,9 +99,9 @@ if (typeof registerProcessor === 'function') {
       timer = setTimeout(() => { if (state === 'off') { hud.top(null); hud.peek(false); } }, ms);
     }
 
-    function off() {
+    function off(keep) {
       state = 'off';
-      locked = false;
+      locked = tapped = false;
       clearTimeout(timer);
       clearTimeout(limit);
       cancelAnimationFrame(drawing);
@@ -102,15 +110,15 @@ if (typeof registerProcessor === 'function') {
       $('mic').classList.remove('on');
       $('talk-cancel').hidden = true;
       $('talk-done').hidden = true;
-      hud.top(null);
-      hud.peek(false);
+      keysNow('');
+      if (!keep) { hud.top(null); hud.peek(false); }
       hud.talking(false);
       hud.ears(false);
       write('');
       stage('off');
     }
 
-    function fail(message) { off(); mention({ state: 'Didn\'t catch that', now: message, tone: 'blocked', doing: 'blocked', motion: 'uncertain' }, 6000); stage('fail', message); }
+    function fail(message, title) { off(true); mention({ state: title || 'Didn\'t catch that', now: message, tone: 'blocked', doing: 'blocked', motion: 'uncertain' }, 6000); stage('fail', message); }
 
     // The sound thread takes a moment to start, so it's made once and kept asleep. It holds no microphone, and hears
     // nothing until one is opened. Without this the first word would be lost.
@@ -165,8 +173,12 @@ if (typeof registerProcessor === 'function') {
       } catch (error) { shut(found); throw error; }
     }
 
-    async function listen() {
+    // How long the microphone took, as a number and nothing else, so a slow one can be seen. `down` is when the keys went down, by the window's clock.
+    function took(ms, down) { if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage({ type: 'heard', ms: Math.round(ms), down: down === undefined ? -1 : Math.round(down) }); }
+
+    async function listen(down) {
       const mine = turn += 1;
+      const from = performance.now();
       quiet();
       clearTimeout(timer);
       state = 'opening';
@@ -175,10 +187,11 @@ if (typeof registerProcessor === 'function') {
       timer = setTimeout(() => { if (mine === turn && state === 'opening') { show('One moment', 'Still opening the microphone. This computer is busy'); hud.peek(true); } }, 3000);
       let found;
       try { found = await open(true); } catch (error) {
-        if (mine === turn) fail(why(error));
+        if (mine === turn) fail(why(error), 'Can\'t hear you');
         return;
       }
       if (mine !== turn || state !== 'opening') { shut(found); return; }
+      took(performance.now() - from, down);
       found.node.port.onmessage = (event) => {
         found.parts.push(event.data);
         found.size += event.data.length;
@@ -195,7 +208,7 @@ if (typeof registerProcessor === 'function') {
       say();
       draw();
       limit = setTimeout(finish, ((ears && ears.longest) || 120) * 1000);
-      if (!downAt && !locked) finish();  // let go while it was opening
+      if (!downAt && !locked && !tapped) finish();  // let go while it was opening. After a tap it waits for the second one
     }
 
     const say = () => show('Listening', locked ? `Hands free. Press ${chord() || 'the microphone'} once when you're done, or Esc to cancel` : 'Let go when you\'re done, or Esc to cancel');
@@ -212,7 +225,7 @@ if (typeof registerProcessor === 'function') {
       drawing = requestAnimationFrame(draw);
       level = Math.max(heardNow, level * 0.88);
       document.body.style.setProperty('--level', level.toFixed(3));
-      for (const bars of document.querySelectorAll('.signal')) [...bars.children].forEach((bar, place) => bar.style.setProperty('--v', String(Math.min(1, level * [0.5, 0.8, 1, 0.75, 0.45][place]))));
+      for (const bars of document.querySelectorAll('.signal')) [...bars.querySelectorAll('i')].forEach((bar, place) => bar.style.setProperty('--v', String(Math.min(1, level * [0.5, 0.8, 1, 0.75, 0.45][place]))));
       if (!at || at - steppedAt < 55) return;
       steppedAt = at;
       past.push(level);
@@ -281,8 +294,10 @@ if (typeof registerProcessor === 'function') {
       state = 'shown';
       write('');
       hud.peek(true);
-      const wait = ears && ears.send_after;
-      show(wait ? 'Sending' : 'Press Enter to send', `“${text}”`);
+      // Pointed at something, your words are for it. So you see both together, and nothing goes until you press.
+      const at = hud.pointed();
+      const wait = at ? 0 : ears && ears.send_after;
+      show(at ? 'Press the tick to send' : wait ? 'About to send' : 'Press Enter to send', at ? `${at.lead || `To ${at.to}`}${at.to === at.name ? '' : `, about ${at.name}`}: “${text}”` : `“${text}”`);
       if (hud.asking() === 'approval') { edit('Your voice can\'t say yes to an action. Press Yes or No on the card, or send this afterwards.'); return; }
       if (wait) timer = setTimeout(send, wait * 1000 + Math.min(4000, text.length * 18));
     }
@@ -290,8 +305,18 @@ if (typeof registerProcessor === 'function') {
     function send() {
       if (state !== 'shown') return;
       const text = words;
-      off();
-      hud.tell(text, true).then((id) => { if (id) asked.add(id); });
+      off(true);
+      hud.top({ state: 'Sending', now: `“${text}”`, tone: 'live', doing: 'reading', motion: 'compiling' });
+      // What it says next is what really happened to them.
+      hud.tell(text, true).then((id) => {
+        if (state !== 'off') { if (id && id !== 'kept' && id !== 'unsure') asked.add(id); return; }
+        const note = $('notice').textContent;
+        if (id === 'kept') { mention({ state: 'Noted', now: note || text, tone: 'done', motion: 'approved' }, 6000); return; }
+        if (id === 'unsure') { mention({ state: 'Not sure it went', now: 'It may have arrived, so look there first', tone: 'idle', doing: 'unsure', motion: 'uncertain' }, 7000); return; }
+        if (id) { asked.add(id); mention({ state: 'On it', now: `“${text}”`, tone: 'live', motion: 'tracking' }, 1800); return; }
+        if (!$('input').value.trim()) $('input').value = text;  // your words are never lost
+        mention({ state: 'Not sent', now: note || 'Your words are in the box. Open Chaser to try again', tone: 'blocked', motion: 'uncertain' }, 7000);
+      });
     }
 
     function edit(note) {
@@ -313,21 +338,33 @@ if (typeof registerProcessor === 'function') {
     // `now` is when the keys moved, by the window's own clock. Opening a microphone can hold this page up for longer than a tap lasts.
     function talk(what, now = performance.now()) {
       if (deaf) return;
+      if (what === 'near') { if (state === 'off') keysNow('near'); return; }
+      if (what === 'far') { if (state === 'off') keysNow(''); return; }
       if (what === 'cancel') { cancel(); return; }
       if (what === 'down') {
         downAt = now;
+        keysNow('held');
         if (state === 'listening' && locked) { finish(); downAt = 0; return; }
         if (state === 'shown') { send(); downAt = 0; return; }
-        if (state === 'off') listen();
+        if (state === 'off') listen(now);
         return;
       }
       if (!downAt) return;
       const held = now - downAt;
       downAt = 0;
       if (held >= TAP_MS) { finish(); return; }
-      if (now - tapAt < AGAIN_MS + TAP_MS) { locked = true; tapAt = 0; if (state === 'listening') say(); return; }
+      if (now - tapAt < AGAIN_MS + TAP_MS) { locked = true; tapped = false; tapAt = 0; if (state === 'listening') say(); return; }
       tapAt = now;
-      setTimeout(() => { if (!locked && !downAt && (state === 'listening' || state === 'opening')) { cancel(); mention({ state: 'Hold to talk', now: `Hold ${chord()} while you speak, or tap twice to keep listening`, tone: 'live' }, 4000); } }, AGAIN_MS);
+      tapped = true;
+      setTimeout(() => { tapped = false; if (!locked && !downAt && (state === 'listening' || state === 'opening')) { cancel(); mention({ state: 'Hold to talk', now: `Hold ${chord()} while you speak, or tap twice to keep listening`, tone: 'live' }, 4000); } }, AGAIN_MS);
+    }
+
+    // You're holding the keys and nothing happens, because another key is down as well. Say which, or they'd just look dead.
+    function inTheWay(key) {
+      if (deaf || state !== 'off') return;
+      const line = `${key} is down too, so ${chord()} can't start. Let go of everything and try again. If you aren't touching it, that key is stuck`;
+      mention({ state: 'Another key is down', now: line, tone: 'blocked', doing: 'blocked', motion: 'uncertain' }, 7000);
+      stage('fail', `${line}.`);
     }
 
     function press() {
@@ -430,8 +467,7 @@ if (typeof registerProcessor === 'function') {
     function finished(id, text, at) {
       const wanted = ears && (ears.speaks === 'always' || (ears.speaks === 'asked' && asked.has(id)));
       const fresh = text && Date.now() - Date.parse(at) < NEW_ENOUGH_MS && state === 'off';
-      if (fresh && asked.has(id) && hud.small() && !wanted) mention({ state: 'Done', now: plain(text).slice(0, 180), tone: 'done', doing: 'done', motion: 'complete' }, 9000);
-      asked.delete(id);
+      asked.delete(id);  // small or resting, the strip says it's done
       if (wanted && fresh) speak(text).catch(() => {});
     }
 
@@ -484,18 +520,21 @@ if (typeof registerProcessor === 'function') {
     }
 
     window.chaserVoice = {
-      talk, cancel, settings, finished, quiet, mic: barMic,
-      live,
+      talk, cancel, settings, finished, quiet, plain, mic: barMic,
+      live, inTheWay, press,
       deaf(on) { deaf = on; },
       locked: () => locked,
       practise(act) { if (practice !== act) cancel(); practice = act; },
       busy: () => state !== 'off',
       // Pressing the words while they're shown puts them in the box to change.
       touch() { if (telling) { quiet(); return true; } if (state === 'shown') { edit(''); return true; } return false; },
-      keys(text) { if (ears) ears.keys = text; },
+      keys(text) { if (ears) { ears.keys = text; drawKeys(); } },
       wav: (parts, rate) => wav(parts, parts.reduce((sum, part) => sum + part.length, 0), rate),
       begin(controls) {
         hud = controls;
+        $('toggle').append(drawn[0]);
+        $('meta').after(drawn[1]);
+        for (const box of drawn) box.setAttribute('aria-hidden', 'true');
         $('mic').addEventListener('click', press);
         $('bar-mic').addEventListener('pointerdown', barMic);
         $('bar-mic').addEventListener('click', (event) => { if (!event.detail) press(); });  // from the keyboard
@@ -510,7 +549,7 @@ if (typeof registerProcessor === 'function') {
         // An ordinary browser won't start any sound until you've pressed something. Chaser's own window may.
         hud.ears(false, true);
         if (window.chrome && window.chrome.webview) warm().catch(() => {}); else document.addEventListener('pointerdown', () => { warm().catch(() => {}); }, { once: true });
-        hud.api('/v1/agent/voice').then((value) => { ears = { ...value, keys: (ears && ears.keys) || controls.keys() }; $('mic').hidden = $('bar-mic').hidden = !value.hears_with || !navigator.mediaDevices; }).catch(() => {});
+        hud.api('/v1/agent/voice').then((value) => { ears = { ...value, keys: (ears && ears.keys) || controls.keys() }; drawKeys(); $('mic').hidden = $('bar-mic').hidden = !value.hears_with || !navigator.mediaDevices; }).catch(() => {});
       },
     };
   })();

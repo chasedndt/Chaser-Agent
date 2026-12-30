@@ -10,13 +10,14 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from chaser_agent.agent import acting
 from chaser_agent.agent.events import verify_chain
 from chaser_agent.browser.rules import site_of
 
 GROUPS = {"site": "Websites", "file": "Files made", "action": "Actions", "read": "Reading", "decision": "Your decisions", "refused": "Refused", "memory": "Memory", "task": "Tasks"}
 WORDS = {
     "web_fetch": "Read a public page", "workspace_write": "Saved a working file", "workspace_read": "Opened a working file", "workspace_list": "Listed working files",
-    "recall_output": "Read an earlier result again", "update_plan": "Updated its plan", "memory_search": "Looked through your memories", "memory_propose": "Suggested a memory",
+    "recall_output": "Read an earlier result again", "update_plan": "Updated its plan", "memory_search": "Looked through your memories", "memory_propose": "Suggested a memory", "watch_add": "Kept a reminder, watch or goal", "watch_list": "Looked at what you asked it to keep", "watch_remove": "Removed a reminder, watch or goal",
 }
 QUIET = frozenset({"update_plan"})  # the plan is shown on the task itself
 MAKES_FILES = frozenset({"workspace_write"})
@@ -57,6 +58,13 @@ def _detail(args: dict[str, Any]) -> str:
     return ""
 
 
+def went(target: dict[str, Any] | None) -> str:
+    """Where an action went and as whom: "dana@example.com, as chase@example.com"."""
+    if not target:
+        return ""
+    return ", ".join(target.get("to") or []) + (f", as {target['account']}" if target.get("account") else "")
+
+
 def _model(data: dict[str, Any]) -> str:
     name = MODEL_NAMES.get(str(data.get("reasoner")), str(data.get("reasoner") or "Unknown").replace("-", " "))
     return f"{name}, {data['model']}" if data.get("model") else name
@@ -67,6 +75,13 @@ def session_rows(runtime: Any, session: dict[str, Any], events: list[dict[str, A
     rows: list[dict[str, Any]] = []
     calls: dict[str, dict[str, Any]] = {}
     asked: dict[str, dict[str, Any]] = {}
+    unsure: dict[str, dict[str, Any]] = {}
+
+    def not_sure(call_id: str, check: str) -> None:
+        row = calls.get(call_id)
+        if row is not None:
+            row.update(status="unknown", words=f"{acting.UNSURE}: {row['words']}", warning=check)
+            unsure[call_id] = row
 
     def add(event: dict[str, Any], group: str, words: str, **more: Any) -> dict[str, Any]:
         row = {"at": event["at"], "seq": event["seq"], "session": session["id"], "title": session["title"], "group": group, "words": words, "detail": "", "status": "", "by": "", "site": "", **more}
@@ -90,14 +105,32 @@ def session_rows(runtime: Any, session: dict[str, Any], events: list[dict[str, A
             group = "site" if site or tool_id == "web_fetch" else "file" if tool_id in MAKES_FILES else "memory" if tool_id.startswith("memory_") else "read" if data.get("side_effect") == "read_only" else "action"
             words = data.get("words") or tool_words(runtime, tool_id)
             calls[str(data.get("call_id"))] = add(event, group, words, detail="" if data.get("words") else _detail(data.get("args") or {}), status="running", site=site,
-                                                  by=str(data.get("covered_by") or ""), tool=tool_id, call_id=data.get("call_id"), args=data.get("args") or {},
+                                                  by=str(data.get("covered_by") or ""), tool=tool_id, call_id=data.get("call_id"), args=data.get("args") or {}, to=went(data.get("target")),
                                                   **({"file": str((data.get("args") or {}).get("name") or "")} if group == "file" else {}))
         elif kind == "tool_finished":
             row = calls.get(str(data.get("call_id")))
             if row is not None:
                 row.update(status=str(data.get("status")), seconds=data.get("seconds"))
+                if data.get("status") == "unknown":
+                    not_sure(str(data.get("call_id")), str(data.get("check") or ""))
                 if data.get("injection_signals"):
                     row["warning"] = "What came back tried to give Chaser instructions. They were treated as data and not followed."
+        elif kind == "interrupted":
+            for call in data.get("unfinished") or []:
+                if call.get("side_effect") != "read_only" and call.get("status") not in ("ok", "denied") and str(call.get("call_id")) not in unsure:
+                    began = next((e["data"] for e in events if e["type"] == "tool_started" and e["data"].get("call_id") == call.get("call_id")), {})
+                    not_sure(str(call.get("call_id")), acting.to_check(began.get("target")))
+        elif kind in ("outcome_checked", "outcome_settled"):
+            row = unsure.pop(str(data.get("call_id")), None)
+            arrived = bool(data.get("arrived"))
+            if row is not None:
+                row.update(status="ok" if arrived else "error", warning="")
+            add(event, "action" if kind == "outcome_checked" else "decision", "Found out it did arrive" if arrived else "Found out it didn't arrive",
+                detail=tool_words(runtime, str(data.get("tool"))), status="ok" if arrived else "error", by=str(data.get("decided_by") or "Chaser, by checking"))
+        elif kind == "approval_outdated":
+            add(event, "refused", "Stopped just before acting, because it had changed", detail=". ".join(map(acting.change_words, data.get("changed") or [])), status="refused")
+        elif kind == "approval_not_taken":
+            add(event, "refused", "A yes that didn't count", detail=str(data.get("reason") or ""), status="refused", by=str(data.get("decided_by") or ""))
         elif kind == "approval_requested":
             asked[str(data.get("approval_id"))] = data
         elif kind == "approval_decided":
@@ -106,7 +139,8 @@ def session_rows(runtime: Any, session: dict[str, Any], events: list[dict[str, A
             automatic = bool(data.get("automatic")) or str(data.get("decided_by") or "").startswith("automatic")
             tool = str(request.get("tool") or "")
             add(event, "decision", ("Yes" if yes else "No") + (" (automatic)" if automatic else ""), detail=request.get("words") or (tool_words(runtime, tool) if tool else ""),
-                status="yes" if yes else "no", by=str(data.get("decided_by") or ""), site=str(request.get("site") or ""), args=request.get("args") or {}, digest=data.get("digest"), automatic=automatic)
+                status="yes" if yes else "no", by=str(data.get("decided_by") or ""), site=str(request.get("site") or ""), args=request.get("args") or {}, digest=data.get("digest"), automatic=automatic,
+                asked_by=acting.asker_words(data["asked_by"]) if data.get("asked_by") else "", to=went(request.get("target")))
         elif kind == "rule_saved":
             add(event, "decision", "Rule saved", detail=str(data.get("rule") or ""), status="yes", by=str(data.get("decided_by") or ""))
         elif kind == "permission_mode_changed":

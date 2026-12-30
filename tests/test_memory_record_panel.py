@@ -259,9 +259,10 @@ def test_what_was_heard_is_tidied_and_the_recording_is_gone(monkeypatch: pytest.
     model.write_bytes(b"")
     seen: list[str] = []
 
-    def run(command: list[str], *_a: object) -> str:
+    def run(command: list[str], _timeout: float, environment: dict[str, str]) -> str:
         seen.append(command[command.index("-f") + 1])
         assert Path(seen[0]).is_file()
+        assert environment["OPENBLAS_NUM_THREADS"] == "1"  # without it whisper.cpp doesn't fit under the service's memory ceiling, and never hears a word
         return " [BLANK_AUDIO] Open the build\n log. (music)"
 
     monkeypatch.setattr(voice, "_run", run)

@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 THRESHOLD = 0.6
@@ -88,6 +88,14 @@ def _result_count(text: str) -> int | None:
     return None
 
 
+_CURLY = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u201c": '"', "\u201d": '"'})
+
+
+def straight(text: str) -> str:
+    """Text with plain quote marks. Phones and models write curly ones, and a rule written with ' would miss them."""
+    return text.translate(_CURLY)
+
+
 @dataclass(frozen=True)
 class Verdict:
     score: float
@@ -95,15 +103,22 @@ class Verdict:
     features: dict[str, float]
     shortfalls: tuple[str, ...]
     verified: dict[str, Any] | None = None
+    # How a playbook's own checks went (agent/playbooks.py), and whether they are all there is: no score was worked out.
+    checks: tuple[dict[str, Any], ...] | None = None
+    checks_only: bool = False
 
     def as_record(self) -> dict[str, Any]:
         # The score is a process heuristic with hand-set weights. It is not a probability that the
         # answer is correct: calibration needs held-out human verdicts (Guo et al. 2017, sec. 4), and
         # a confident-looking self-check can still pass a wrong answer (Kadavath et al. 2022, sec. 6.1).
+        if self.checks_only:
+            return {"score": round(self.score, 3), "met": self.met, "shortfalls": list(self.shortfalls), "checks": list(self.checks or ()),
+                    "basis": "share of the playbook's checks that passed", "calibrated": False}
         return {"score": round(self.score, 3), "met": self.met, "threshold": THRESHOLD,
                 "features": {k: round(v, 3) for k, v in self.features.items()}, "shortfalls": list(self.shortfalls),
                 "basis": "process heuristic, hand-set weights", "calibrated": False,
-                **({"verified": self.verified} if self.verified is not None else {})}
+                **({"verified": self.verified} if self.verified is not None else {}),
+                **({"checks": list(self.checks)} if self.checks is not None else {})}
 
 
 @dataclass(frozen=True)
@@ -137,13 +152,13 @@ class Requirement:
     say: str = ""
 
     def applies(self, goal: str) -> bool:
-        return bool(re.search(self.when, goal))
+        return bool(re.search(straight(self.when), straight(goal)))
 
     def unmet(self, goal: str, calls: list[dict[str, Any]]) -> list[str]:
         """What this requirement still needs for `goal`, as shortfall descriptions; empty when satisfied."""
         if not self.each:
             return [] if self.satisfied(calls) else [self.describe]
-        wanted = list(dict.fromkeys(match.group(1) for match in re.finditer(self.when, goal)))
+        wanted = list(dict.fromkeys(match.group(1) for match in re.finditer(straight(self.when), straight(goal))))
         done = [json.dumps(call.get("args") or {}, ensure_ascii=False) for call in calls
                 if re.fullmatch(self.tool, str(call.get("tool") or "")) and call.get("status") == "ok"]
         return [self.describe.format(ref=ref) for ref in wanted if not any(ref in args for args in done)]
@@ -152,7 +167,7 @@ class Requirement:
         return bool(self.names) and bool(answer) and not re.search(self.names, answer)
 
     def omits(self, answer: str) -> bool:
-        return bool(self.must_say) and bool(answer) and not re.search(self.must_say, answer)
+        return bool(self.must_say) and bool(answer) and not re.search(straight(self.must_say), straight(answer))
 
     def satisfied(self, calls: list[dict[str, Any]]) -> bool:
         return any(re.fullmatch(self.tool, str(call.get("tool") or "")) and call.get("status") == "ok"
@@ -161,7 +176,7 @@ class Requirement:
     def contradiction(self, answer: str) -> str | None:
         if not self.contradicts:
             return None
-        match = re.search(self.contradicts, answer or "")
+        match = re.search(straight(self.contradicts), straight(answer or ""))
         return match.group(0) if match else None
 
 
@@ -247,11 +262,14 @@ def verify_claims(verifier: Any, goal: str, answer: str, turn: list[dict[str, An
     sources = [str(row.get("text") or "")[:12000] for row in turn
                if row.get("role") == "observation" and row.get("status") == "ok" and SOURCE_TOOLS.match(str(row.get("tool") or ""))]
     if not sources:
-        return [], ""
+        return [], "no source was read this turn, so there was nothing to check against"
     try:
-        raw = verifier(goal, answer, sources, complete) or []
+        raw = verifier(goal, answer, sources, complete)
     except Exception as exc:  # noqa: BLE001 - a broken verifier must not stop the agent
         return [], f"{type(exc).__name__}: {exc}"[:200]
+    raw = [] if raw is None else raw
+    if not isinstance(raw, (list, tuple)):
+        return [], f"the verifier returned {type(raw).__name__}, not a list of findings"
     joined, said = _normal(" ".join(sources)), _normal(answer)
     kept = []
     for item in raw[:6]:
@@ -260,20 +278,24 @@ def verify_claims(verifier: Any, goal: str, answer: str, turn: list[dict[str, An
         sentence, quote = str(item.get("sentence") or "").strip(), str(item.get("source_quote") or "").strip()
         if len(_normal(quote)) >= 12 and _normal(sentence) and _normal(sentence) in said and _normal(quote) in joined:
             kept.append({"sentence": sentence[:300], "source_quote": quote[:300]})
-    return kept, ""
+    unreadable = sum(not isinstance(item, dict) for item in raw)
+    return kept, f"{unreadable} of the verifier's findings could not be read" if unreadable else ""
 
 
 def with_contradictions(verdict: Verdict, findings: list[dict[str, str]], error: str = "") -> Verdict:
     shortfalls = list(verdict.shortfalls) + [
         f'the sources contradict "{f["sentence"]}": they say "{f["source_quote"]}". Correct that sentence from the source'
         for f in findings]
-    record_extra = {"checked": True, "contradictions": len(findings), **({"error": error} if error else {})}
-    features = dict(verdict.features)
-    return Verdict(verdict.score, verdict.met and not findings, features, tuple(shortfalls), record_extra)
+    # A verifier that broke, or had nothing to compare, hasn't checked the answer. The turn may still end, but its record says so.
+    record_extra = {"checked": not error, "contradictions": len(findings), **({"error": error} if error else {})}
+    return replace(verdict, met=verdict.met and not findings, shortfalls=tuple(shortfalls), verified=record_extra)
 
 
 def retry_note(verdict: Verdict, attempt: int) -> str:
     reasons = "; ".join(verdict.shortfalls) or "the evidence is too thin"
+    if verdict.checks_only:
+        return (f"Playbook check {attempt}/{MAX_RETRIES}: this is not finished. Still to do: {reasons}. Keep working with your tools. "
+                "If one of these can't be done, say so plainly in your answer.")
     return (f"Objective check {attempt}/{MAX_RETRIES}: this turn scores {verdict.score:.2f}, below {THRESHOLD:.2f}, "
             f"so it is not finished. What is missing: {reasons}. Keep working with your tools; only ask the person "
             "something they alone can answer.")

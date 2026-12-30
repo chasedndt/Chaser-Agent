@@ -6,8 +6,9 @@
   const overlay = window.chaserOverlay;  // levels, the shared waiting list and the full view: overlay.js
   const panel = window.chaserPanel;  // memory, activity, permissions and schedules: panel.js
   const voice = window.chaserVoice;  // talking and listening: voice.js
+  const point = window.chaserPoint;  // what Chaser is pointed at, and what became of what you sent it: point.js
   const look = window.chaserLook;  // the theme, the stage Chaser stands on and the side panels: look.js
-  const { el, button, rich, item, toggle, oneOf } = panel;
+  const { el, visible, button, rich, item, toggle, oneOf } = panel;
   const TOKEN_KEY = 'chaser-agent-token';
   const COLLAPSED = { width: 440, height: 76 };
   const EXPANDED = { width: 440, height: 640 };
@@ -16,6 +17,7 @@
   const FOLD_OVER = 3;
   const CORNER_SLACK = 8;
   const SIZE_SLACK = 4;
+  const SHOWN_CHARS = 800;
   const TONE = {
     queued: 'live', reasoning: 'live', running_tool: 'live', awaiting_human: 'human', awaiting_approval: 'human',
     finished: 'done', failed: 'blocked', budget_stopped: 'blocked', interrupted: 'blocked', cancelled: 'idle',
@@ -280,7 +282,7 @@
     const thought = lastThought;
     node.addEventListener('click', () => inspect(node, data, thought));
     addRow(node);
-    steps.set(data.call_id, { node, tool: data.tool, site: data.site, file: kind === 'file' ? data.args && data.args.name : '' });
+    steps.set(data.call_id, { node, tool: data.tool, site: data.site, file: kind === 'file' ? data.args && data.args.name : '', reference: data.args && data.args.reference });
     return detail ? `${label}: ${detail}` : label;
   }
 
@@ -321,12 +323,36 @@
     step.node.querySelector('.mark').className = `mark drawn ${markFor(step.tool, data.status)}`;
     if (step.file && data.status === 'ok') { made.delete(step.file); made.add(step.file); }
     if (step.site && data.status !== 'denied') visited.add(step.site);
-    if (data.status && data.status !== 'ok' && data.status !== 'denied') step.node.querySelector('.what').append(document.createTextNode(' '), el('b', '', 'Didn\'t work'));
+    if (data.status === 'unknown') notSure(step, data.call_id, data.check);
+    else if (data.status && data.status !== 'ok' && data.status !== 'denied') step.node.querySelector('.what').append(document.createTextNode(' '), el('b', '', 'Didn\'t work'));
     step.node.querySelector('small').textContent = data.seconds >= 1 ? `${Math.round(data.seconds)}s` : '';
+    // A record's ID says nothing to a reader, so its title takes the ID's place once it is back. The ID stays in the tooltip.
+    const named = step.node.querySelector('em');
+    if (data.status === 'ok' && step.reference && named && named.textContent === step.reference) {
+      api(`/v1/agent/sessions/${current}/outputs/${data.call_id}`).then((value) => {
+        const { title } = JSON.parse(value.text);
+        if (title && typeof title === 'string') named.textContent = visible(title);
+      }).catch(() => {});
+    }
     if (data.injection_signals && data.injection_signals.length) {
       step.node.after(el('div', 'flag', 'This source tried to give instructions. Treated as data and not followed.'));
     }
     if (step.tool === 'memory_propose') panel.recount();
+  }
+
+  // Nobody can say whether it happened. It says what to look at, and takes the person's word for what they found.
+  function notSure(step, callId, check) {
+    if (step.unsure) return;
+    step.node.querySelector('.what').append(document.createTextNode(' '), el('b', '', 'Not sure it went'));
+    const found = (arrived) => api(`/v1/agent/sessions/${current}/outcomes`, { call_id: callId, arrived, decided_by: myName() }).then(refreshSession).catch(report);
+    step.unsure = el('div', 'flag', `${check || 'Look where it would have ended up to see whether it\'s there.'} Chaser won't do it again by itself. `);
+    step.unsure.append(button('link', 'It\'s there', () => found(true)), document.createTextNode(' '), button('link', 'It isn\'t there', () => found(false)));
+    step.node.after(step.unsure);
+  }
+
+  function foundOut(data) {
+    const step = steps.get(data.call_id);
+    if (step && step.unsure) step.unsure.textContent = `${data.decided_by ? 'You checked' : 'Chaser checked'}: ${data.arrived ? 'it did arrive.' : 'it didn\'t arrive.'}`;
   }
 
   function refusedRow(text) { addRow(row('refused', text)).querySelector('.what').prepend(el('b', '', 'Refused '), ''); }
@@ -374,6 +400,8 @@
       const from = data.fallback_from || {};
       overlay.route(`${routeName(data)}${data.model ? `, ${data.model}` : ''}`);
       addRow(row('yes-mark', `${ROUTE_NAMES[from.reasoner] || from.reasoner} ran out of allowance, so ${routeName(data)} took over.`, data.model));
+    } else if (event.type === 'route_failed') {
+      addRow(row('yes-mark', `${ROUTE_NAMES[data.route] || data.route} didn't answer. Trying again in ${Math.round(data.retry_in)} seconds.`, ''));
     } else if (event.type === 'route_changed') {
       addRow(row('yes-mark', `The route changed during the work. Now on ${routeName(data)}: ${WHY[data.reason] || data.reason}.${skipped(data)}`, data.model));
     } else if (event.type === 'route_refused') {
@@ -401,6 +429,7 @@
         append(el('div', 'said', data.text));
         break;
       case 'route_chosen':
+      case 'route_failed':
       case 'route_fallback':
       case 'route_changed':
       case 'route_refused':
@@ -423,6 +452,19 @@
       case 'tool_finished':
         finishStep(data);
         break;
+      case 'interrupted':
+        for (const call of data.unfinished || []) {
+          const step = steps.get(call.call_id);
+          if (step && call.side_effect !== 'read_only' && call.status !== 'ok' && call.status !== 'denied') notSure(step, call.call_id, '');
+        }
+        break;
+      case 'outcome_checked':
+      case 'outcome_settled':
+        foundOut(data);
+        break;
+      case 'approval_outdated':
+        addRow(row('refused', `Stopped just before acting. ${(data.changed || []).map((one) => `${one.what}: was ${one.was}, now ${one.now}`).join('. ')}`));
+        break;
       case 'tool_denied':
         refusedRow(`${TOOL_TEXT[data.tool] || data.tool}: ${data.message}`);
         break;
@@ -434,7 +476,7 @@
         append(el('div', 'said', data.text));
         break;
       case 'approval_decided':
-        addRow(row('yes-mark', data.decision === 'approve' ? 'You said yes to that exact request.' : 'You said no.'));
+        addRow(row('yes-mark', `${data.decision === 'approve' ? 'Yes to that exact request' : 'No to that request'}, ${data.automatic ? data.decided_by : `signed ${data.decided_by || 'local_operator'}`}.`));
         break;
       case 'rule_saved':
         addRow(row('yes-mark', data.rule));
@@ -487,8 +529,18 @@
     const args = pending.args || {};
     body.append(el('h3', '', `${asks(pending)}?`));
     if (pending.reason) body.append(el('p', 'why', `Chaser asks because: ${pending.reason.charAt(0).toLowerCase()}${pending.reason.slice(1)}.`));
+    if (pending.warning) body.append(el('strong', '', pending.warning));
+    for (const note of pending.notes || []) body.append(el('p', '', note));
     if (args.title) body.append(el('p', '', args.title));
     if (args.text) body.append(el('blockquote', '', args.text));
+    // Everything else that would be sent is on view too, unless the question already says it. A long one says how much is left.
+    for (const [name, value] of Object.entries(args)) {
+      if (name === 'title' || name === 'text' || (pending.words && typeof value === 'number')) continue;
+      const text = typeof value === 'string' ? value : JSON.stringify(value);
+      if (asks(pending).includes(text)) continue;
+      const rest = text.length - SHOWN_CHARS;
+      body.append(el('strong', '', name), el('p', '', rest > 0 ? `${text.slice(0, SHOWN_CHARS)}\n…${rest} more characters. Open the exact request to read them.` : text));
+    }
     const exact = el('details');
     exact.append(el('summary', '', 'See the exact request'), el('pre', '', JSON.stringify({ tool: pending.tool, ...args }, null, 1)));
     body.append(exact);
@@ -548,15 +600,19 @@
     document.title = session.pending ? `${STATUS_TEXT[session.status]} · Chaser` : 'Chaser';
     setMotion(session.motion);
     $('goal').hidden = false;
-    $('goal').textContent = session.goal;
+    $('goal').textContent = visible(session.goal);
     $('goal').title = session.goal;
     renderPending(session);
     renderProgress(session);
     $('stop').hidden = !(active || session.pending);
-    $('input').placeholder = session.pending ? 'Answer in the box above' : 'Tell Chaser what to do next';
-    setTop({ tone: TONE[session.status] || 'idle', state: STATUS_TEXT[session.status] || session.status, meta: metaOf(session) });
+    point.hint(session.pending ? 'Answer in the box above' : 'Tell Chaser what to do next');
+    // An outside action nobody can vouch for: the task is over, but it's neither done nor failed until you've looked.
+    const doubt = active || session.pending ? null : (session.unsure_calls || []).find((call) => call.state === 'unsure');
+    if (doubt) setMotion('uncertain');
+    setTop({ tone: doubt ? 'idle' : TONE[session.status] || 'idle', state: doubt ? 'Not sure it went' : STATUS_TEXT[session.status] || session.status, meta: metaOf(session), doing: doubt ? 'unsure' : TONE[session.status] === 'blocked' ? 'failed' : '' });
 
     if (session.pending) setNow(session.pending.kind === 'question' ? session.pending.question : `${asks(session.pending)}?`);
+    else if (doubt) setNow(`${doubt.words.replace(/\.$/, '')}. ${doubt.check}`);
     else if (session.status === 'finished' && session.final_answer) setNow(session.final_answer.replace(/[*_`#]+/g, ''));
     else if (session.error && !active) setNow(session.error);
     else if (session.status === 'reasoning' && lastThought) setNow(lastThought);
@@ -610,13 +666,19 @@
     const first = !examples.length && !$('ideas').childElementCount;
     examples = status.examples || [];
     if (first) panel.ideas(examples);
-    if (!current) {
-      const other = overlay.idle();  // another agent may be the one that's stuck
-      setMotion(other ? 'awaiting-approval' : status.motion);
-      nowLine = '';
-      setTop({ tone: other ? other.tone : 'idle', state: other ? other.state : 'Ready', now: other ? other.now : 'Nothing is waiting on you.', meta: '' });
-    }
+    resting = status.motion;
+    drawResting();
     return status;
+  }
+
+  // Nothing of Chaser's own is open. Another agent may still be the one that's stuck, so the list decides what this says.
+  let resting = 'dormant';
+  function drawResting() {
+    if (current) return;
+    const other = overlay.idle();
+    setMotion(other ? other.motion : resting);
+    nowLine = '';
+    setTop({ tone: other ? other.tone : 'idle', state: other ? other.state : 'Ready', now: other ? other.now : 'Nothing is waiting on you.', meta: '', doing: 'idle' });
   }
 
   function reset() {
@@ -658,7 +720,7 @@
       $('goal').hidden = true;
       $('progress').hidden = true;
       $('stop').hidden = true;
-      $('input').placeholder = 'Tell Chaser what to do';
+      point.hint('Tell Chaser what to do');
       document.title = 'Chaser';
       hello();
       panel.ideas(examples);
@@ -671,9 +733,11 @@
     try { await api(`/v1/agent/sessions/${current}/answers`, { question_id: questionId, answer: text }); await refreshSession(); } catch (error) { report(error); }
   }
 
+  // The name from Settings, so the receipt says who asked and who decided. Without one the service records local_operator.
+  const myName = () => (setup && setup.reviewer ? `${setup.reviewer} (HUD)` : undefined);
+
   async function decide(pending, decision, remember) {
-    // Signed with the name from Settings, so the receipt says who decided. Without one the service records local_operator.
-    const decidedBy = setup && setup.reviewer ? `${setup.reviewer} (HUD)` : undefined;
+    const decidedBy = myName();
     try {
       await api(`/v1/agent/sessions/${current}/approvals`, { approval_id: pending.id, digest: pending.digest, decision, decided_by: decidedBy, remember: remember === true });
       await refreshSession();
@@ -684,21 +748,41 @@
   async function tell(text, spoken) {
     $('notice').textContent = '';
     try {
+      if (point.direct()) return await point.send(text, spoken);
+      const session = current ? await api(`/v1/agent/sessions/${current}`) : null;
+      const kept = !(session && session.pending) && !isPrivate() && await keptInMind(text);
+      if (kept === 'ask') return null;  // nothing is saved or sent yet: your words are back in the box, with what's missing
+      if (kept) {
+        point.take(null);  // it's done with, so your next words don't go with what you pointed at
+        if (overlay.asking()) overlay.back();
+        return 'kept';
+      }
       if (current) {
-        const session = await api(`/v1/agent/sessions/${current}`);
         if (spoken && session.pending && session.pending.kind === 'question') { await answer(session.pending.id, text); return current; }
         if (!(ACTIVE.has(session.status) || session.pending)) {
-          await api(`/v1/agent/sessions/${current}/messages`, { message: overlay.withContext(text) });
+          await api(`/v1/agent/sessions/${current}/messages`, { message: point.context(overlay.withContext(text)), asked_by: myName() });
+          if (overlay.asking()) overlay.back();
           refreshSession().catch(report);
           return current;
         }
-        if (!spoken) { $('notice').textContent = 'Chaser is still on this one. Press New task to start another alongside it, or Stop.'; return null; }
+        if (!spoken && !overlay.asking()) { $('notice').textContent = 'Chaser is still on this one. Press New task to start another alongside it, or Stop.'; return null; }
       }
       // A person typed or said this, so it's interactive. Who it's for is left to the workflow: client work raises it.
-      const session = await api('/v1/agent/sessions', { message: overlay.withContext(text), job: { interactive: true }, private: isPrivate() });
-      select(session.id);
-      return session.id;
+      const started = await api('/v1/agent/sessions', { message: point.context(overlay.withContext(text)), job: { interactive: true }, private: isPrivate(), asked_by: myName() });
+      if (overlay.asking()) overlay.back();
+      select(started.id);
+      return started.id;
     } catch (error) { report(error); return null; }
+  }
+
+  // "Remind me", "keep an eye on" and the like are done straight away, typed or spoken, with no AI. Anything else is a task.
+  async function keptInMind(text) {
+    const said = await api('/v1/agent/watch/say', { text }).catch(() => ({ did: 'not_mine' }));
+    if (said.did === 'not_mine') return false;
+    if (said.did === 'ask') fill(text, said.words);  // something's missing: your words stay in the box to finish
+    else $('notice').textContent = said.words;
+    if (panel.shown() === 'mind') panel.open('mind');
+    return said.did === 'ask' ? 'ask' : true;
   }
 
   async function send() {
@@ -806,7 +890,7 @@
       node.setAttribute('aria-selected', String(id === settingsTab));
       return node;
     }));
-    $('settings-tabs').querySelector('.on').scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    $('settings-tabs').classList.toggle('steps', guiding);
     const body = $('settings-body');
     body.replaceChildren();
     if (!setup) { body.append(el('p', 'hint', 'Loading…')); return; }
@@ -982,11 +1066,25 @@
       return label;
     };
     const mine = about || { call: '', work: '', style: '', more: '', on: true };
+    const sign = (reviewer) => api('/v1/agent/setup/profile', { reviewer }).then((value) => { setup = value; hello(); saved(reviewer ? `Approvals will be signed "${reviewer}".` : 'Approvals won\'t carry a name.'); }).catch(failed);
+    // A name this computer already has, offered beside the box. It's used only if you press it.
+    const here = setup.name_here || '';
+    const offer = (label, name, keep) => {
+      const input = label.querySelector('input');
+      if (name && !input.value) {
+        const use = button('link use-name', `Use ${name}`, (event) => { event.preventDefault(); input.value = name; use.remove(); keep(name); });
+        label.append(use);
+      }
+      return label;
+    };
     body.append(
       el('p', 'big', 'Tell Chaser about you'),
       el('p', 'hint', 'All of it is optional. It stays on this computer and helps Chaser answer in a way that suits you.'),
-      ask1('What should Chaser call you?', '', mine.call, 60, 'A name or nickname', (call) => profile({ call })),
-      ask1('Your full name', 'Every yes or no you give is signed with it, so each receipt shows who decided.', setup.reviewer || '', 60, 'First and last name', (reviewer) => api('/v1/agent/setup/profile', { reviewer }).then((value) => { setup = value; hello(); saved(reviewer ? `Approvals will be signed "${reviewer}".` : 'Approvals won\'t carry a name.'); }).catch(failed)),
+    );
+    panel.quicker(body);
+    body.append(
+      offer(ask1('What should Chaser call you?', '', mine.call, 60, 'A name or nickname', (call) => profile({ call })), (here || setup.reviewer || '').split(' ')[0], (call) => profile({ call })),
+      offer(ask1('Your full name', 'Every yes or no you give is signed with it, so each receipt shows who decided.', setup.reviewer || '', 60, 'First and last name', sign), here.includes(' ') ? here : '', sign),
       ask1('What do you do?', '', mine.work, 200, 'Your work, studies or what you\'re building', (work) => profile({ work })),
       ask1('How do you like your answers?', '', mine.style, 1000, 'Short, with the reason after. No jargon.', (style) => profile({ style }), true),
       ask1('Anything else Chaser should know?', 'Leave out anything you wouldn\'t want used. You decide what it may remember in Memory.', mine.more, 1000, 'What you care about, who you work with, what you\'re learning', (more) => profile({ more }), true),
@@ -1027,13 +1125,27 @@
       }
       return box;
     };
+    const wide = (row) => { row.classList.add('wide'); return row; };
     body.append(el('p', 'big', 'How should Chaser look?'),
       item('Light or dark', 'Match Windows changes with your computer.', oneOf([['light', 'Light'], ['dark', 'Dark'], ['auto', 'Match Windows']], now.theme === 'auto' ? 'auto' : dark ? 'dark' : 'light', 'Light or dark', mode)),
       el('h3', 'rail-title', 'Light'), themes(false), el('h3', 'rail-title', 'Dark'), themes(true),
       item('Text size', '', oneOf([['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], now.size, 'Text size', (size) => { look.set({ size }); renderSettings(); })),
       item('Chaser moves', 'It shows what it\'s doing: thinking, looking, asking, finished. Off keeps it still.', toggle(now.motion !== 'off', 'Chaser moves', (on) => { look.set({ motion: on ? 'on' : 'off' }); renderSettings(); })),
-      ...(overlay.hosted ? [item('When it\'s small', 'A head in a box you can put anywhere, or a tab on the side of the screen. Dragging it to the edge or away from it does the same.', oneOf([['icon', 'In a box'], ['side', 'At the side']], overlay.shape(), 'When it\'s small', (value) => { overlay.useShape(value); renderSettings(); }))] : []),
+      ...(overlay.hosted ? [wide(item('When it\'s small', 'Just Chaser\'s face, a head in a box with the microphone under it, a tab on the side of the screen, or nothing at all until something needs you. Its icon always stays by the clock.', oneOf([['mini', 'Just the face'], ['icon', 'In a box'], ['side', 'At the side'], ['rest', 'Nothing at all']], overlay.shape(), 'When it\'s small', (value) => { overlay.useShape(value); renderSettings(); })))] : []),
+      ...(overlay.hosted && overlay.choices() ? popUps(overlay.choices(), item) : []),
       item('Side panels', 'Drag their edges to size them. Ctrl+B hides the menu and Ctrl+J the task panel.', button('control', 'Usual sizes', look.sides.reset)));
+  }
+
+  // What Chaser may come up for while it's small or put away. An approval still shows by the clock, so turning it off never loses one.
+  function popUps(now, item) {
+    const row = (what, title, note) => item(title, note, toggle(Boolean(now[what]), title, (on) => { overlay.choose(what, on); renderSettings(); }));
+    return [el('h3', 'rail-title', 'Pop-ups'),
+      row('needs', 'When something needs you', now.needs ? 'Chaser comes up for a moment, then goes back.' : 'Nothing comes up. The count on Chaser\'s icon by the clock still shows what\'s waiting.'),
+      row('ends', 'When work finishes or fails', ''),
+      row('reminders', 'Reminders', 'The things you asked Chaser to remind you about.'),
+      el('p', 'hint small', 'They always wait while you\'re full screen, presenting, sharing your screen or in do not disturb.'),
+      el('h3', 'rail-title', 'Screenshots'),
+      row('capture', 'Show Chaser in screenshots', now.capture ? 'Screen shares and recordings show it too, with whatever it says.' : 'It\'s left out of screenshots, screen shares and recordings.')];
   }
 
   function chordFrom(event) {
@@ -1114,6 +1226,7 @@
     const image = el('img');
     image.alt = '';
     const ring = el('span', 'signal');
+    ring.append(el('b'));
     for (let i = 0; i < 5; i += 1) ring.append(el('i'));
     const pictureStage = el('span', 'stage');
     pictureStage.append(image);
@@ -1207,6 +1320,7 @@
     const list = el('div', 'checks');
     list.append(el('p', 'hint', 'Checking…'));
     body.append(list, button('link', 'Check again', () => renderSettings()));
+    point.connections(body);
     api('/v1/agent/setup/checks?online=1').then((found) => {
       if (settingsTab !== 'checks') return;
       list.replaceChildren(...found.rows.map((item) => {
@@ -1289,7 +1403,7 @@
       if ($('notice').textContent.startsWith('Lost')) $('notice').textContent = '';
     } catch (error) {
       if ((missed += 1) < 2) return;  // one slow moment isn't lost contact
-      setTop({ tone: 'blocked', state: 'Lost contact', meta: '' });
+      setTop({ tone: 'blocked', state: 'Not connected', meta: '', doing: 'lost' });
       setNow('Chaser isn\'t answering. It may be restarting.');
       $('notice').textContent = `Lost contact with Chaser: ${error.message}`;
     } finally { polling = false; }
@@ -1337,25 +1451,28 @@
     token = readToken();
     if (!token) {
       setMotion('blocked');
-      setTop({ tone: 'blocked', state: 'Not connected' });
+      setTop({ tone: 'blocked', state: 'Not connected', doing: 'lost' });
       setNow('Open this with: chaser open');
       return;
     }
     setOpen(false);
     panel.begin({ api, select, fill, openFile, home: closeSettings, opening: () => { setOpen(true); closeSettings(); }, page, settings: (tab) => openSettings(tab, false) });
     voice.begin({
-      api, tell, fill, keys: talkKeys,
+      api, tell, fill, keycaps, keys: talkKeys,
       sound: (path, body) => ask(path, body).then((response) => response.blob()),
       top: (line) => { over = line; drawTop(); setMotion(lastMotion || 'dormant'); },
       talking: overlay.talking,
       ears: overlay.ears,
       peek: overlay.peek,
       small: overlay.small,
+      pointed: point.pointed,
       asking: () => (shownSession && shownSession.pending ? shownSession.pending.kind || 'approval' : ''),
     });
+    point.begin({ api });
     overlay.begin({
       api, select, setOpen, openFile, statusText: STATUS_TEXT,
       current: () => current,
+      resting: drawResting,
       pressed,
       refresh: () => refreshSession().catch(report),
       reloadSettings: () => { if (!$('settings').hidden) loadSetup().then(renderSettings).catch(report); },

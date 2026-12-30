@@ -6,7 +6,8 @@
     chaser gateway uninstall  stop doing that
 
 The supervisor restarts the service after a crash, waiting longer each time (2 s up to a minute), and
-starts over once the service has stayed up for two minutes. A stop request is a file in the data
+starts over once the service has stayed up for two minutes. A service that is still there but has stopped answering
+is restarted too. A stop request is a file in the data
 folder, so stopping is clean and never races a restart. The supervisor itself runs no jobs: the service
 answers the HUD, the terminal and its packs, and starts the schedules the person set with `chaser schedule`.
 """
@@ -27,11 +28,17 @@ SUPERVISOR_PID = "gateway.pid"
 SERVICE_PID = "service.pid"
 STOP_FILE = "gateway.stop"
 BACKOFF = (2, 5, 15, 30, 60)
+CHECK_EVERY = 30  # seconds between asking the service whether it's there
+SILENT_CHECKS = 10  # five minutes of no answer: a busy computer can be slow for a minute or two, and a restart cuts work off
+STOP_WAIT = 60  # seconds for the supervisor to stop the service: it takes a while on a busy computer
+STOPPED = "Chaser stopped. Its work and receipts are kept."
 HEALTHY_AFTER = 120  # seconds up before a crash counts as new, not part of a loop
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "Chaser Agent"
-FLAGS = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) if os.name == "nt" else 0
-# The supervisor has no console, so without this Windows opens a visible one for the service, and closing it kills the service.
+# A hidden console, never DETACHED_PROCESS: with no console to share, Windows opened a blank terminal window for the
+# supervisor when Python came from a virtual environment, and closing that window ended Chaser.
+FLAGS = (getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) if os.name == "nt" else 0
+# The same for the service it starts.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BREAKAWAY = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000) if os.name == "nt" else 0
 
@@ -70,7 +77,8 @@ def _asked_to_stop(stop: Path) -> bool:
 
 
 def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, sleep: Callable[[float], None] = time.sleep,
-              command: list[str] | None = None, healthy_after: float = HEALTHY_AFTER) -> int:
+              command: list[str] | None = None, healthy_after: float = HEALTHY_AFTER,
+              check_every: float = CHECK_EVERY) -> int:
     """Run the service and restart it when it stops, until asked to stop. Returns how many times it restarted."""
     folder = Path(settings["data_dir"])
     if not folder.exists():
@@ -94,11 +102,20 @@ def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, slee
                 (folder / SERVICE_PID).write_text(str(child.pid), encoding="ascii")
             except OSError as problem:  # couldn't start it just now: wait and try again, like any other stop
                 _note(log, f"trouble starting the service: {problem}")
+            answered, silent, asked = False, 0, time.monotonic()
             while child is not None and child.poll() is None:
                 if _asked_to_stop(stop):
                     child.terminate()
                     child.wait(30)
                     break
+                if time.monotonic() - asked >= check_every:
+                    there = setup_checks.gateway_health(int(settings["port"]), timeout=10) is not None
+                    answered, silent, asked = answered or there, 0 if there else silent + 1, time.monotonic()
+                    if answered and silent >= SILENT_CHECKS:  # one that never answered is still starting
+                        _note(log, f"the service has not answered {silent} times in a row, so it is being restarted")
+                        child.kill()
+                        child.wait(30)
+                        break
                 sleep(0.5)
             if _asked_to_stop(stop):
                 _note(log, "stopped on request")
@@ -118,7 +135,7 @@ def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, slee
 def start_detached(settings: dict[str, Any], *, wait: float = 60) -> tuple[bool, str]:
     """Start the supervisor in the background and wait until the service answers."""
     port = int(settings["port"])
-    health = setup_checks.gateway_health(port)
+    health = setup_checks.on_port(port)
     if health and health.get("service") == "chaser-agent":
         return True, f"Chaser is already running on http://127.0.0.1:{port}/"
     if not setup_checks.port_free(port):
@@ -171,27 +188,46 @@ def _kill_tree(pid: int) -> None:
 
 
 def stop(settings: dict[str, Any]) -> tuple[bool, str]:
-    port = int(settings["port"])
-    health = setup_checks.gateway_health(port)
-    if not (health and health.get("service") == "chaser-agent"):
+    """Stop the service and its supervisor. Only a free port counts as stopped: no answer can just mean a busy computer."""
+    port, folder = int(settings["port"]), Path(settings["data_dir"])
+    if setup_checks.port_free(port):
         return True, "Chaser isn't running."
-    folder = Path(settings["data_dir"])
-    (folder / STOP_FILE).write_text("stop", encoding="ascii")  # the supervisor stops the service and exits
-    for _ in range(40):
-        if not setup_checks.gateway_health(port, timeout=0.5):
-            return True, "Chaser stopped. Its work and receipts are kept."
-        time.sleep(0.25)
-    # No supervisor answered (started by Start-ChaserAgent.ps1 or an older version): stop the process itself.
+    health = setup_checks.on_port(port)
+    if health and health.get("service") != "chaser-agent":
+        return True, "Chaser isn't running."
+    supervised = (folder / SUPERVISOR_PID).exists()
+    if supervised:
+        (folder / STOP_FILE).write_text("stop", encoding="ascii")  # the supervisor stops the service and exits
+        if _until(lambda: setup_checks.port_free(port), STOP_WAIT):
+            _until(lambda: not (folder / SUPERVISOR_PID).exists(), 10)  # it runs from Chaser's own folder too
+            return True, STOPPED
+    # No supervisor did it (started by Start-ChaserAgent.ps1 or an older version): stop the process itself. The request
+    # to stop stays for a supervisor that is only slow, or it would start the service again. A new one clears it.
     pid = _listening_pid(port)
-    (folder / STOP_FILE).unlink(missing_ok=True)
     if pid is None:
-        return False, f"Couldn't find Chaser's process on port {port}."
+        return (True, STOPPED) if setup_checks.port_free(port) else (False, f"Couldn't find Chaser's process on port {port}.")
+    if not health and pid != _recorded(folder / SERVICE_PID):
+        return False, f"Something on port {port} isn't answering, so Chaser left it alone. Try again in a minute."
     _kill_tree(pid)
-    for _ in range(40):
-        if not setup_checks.gateway_health(port, timeout=0.5):
-            return True, "Chaser stopped. Its work and receipts are kept."
+    if _until(lambda: setup_checks.port_free(port), 20):
+        return True, STOPPED
+    return False, "Chaser is still running. Try again."
+
+
+def _until(done: Callable[[], bool], seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while not done():
+        if time.monotonic() >= deadline:
+            return False
         time.sleep(0.25)
-    return False, "Chaser is still answering. Try again."
+    return True
+
+
+def _recorded(file: Path) -> int | None:
+    try:
+        return int(file.read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return None
 
 
 # --- Starting at sign-in ----------------------------------------------------------------------

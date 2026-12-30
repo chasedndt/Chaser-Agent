@@ -109,6 +109,67 @@ def test_a_stop_request_ends_the_supervisor_without_a_restart(tmp_path: Path) ->
     assert restarts == 0 and "stopped on request" in (tmp_path / "service.log").read_text(encoding="utf-8")
 
 
+def test_a_service_that_is_there_but_stopped_answering_is_restarted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    replies = iter([{"service": "chaser-agent"}, None, None, {"service": "chaser-agent"}])  # slow for a moment, then back
+    asked: list[int] = []
+
+    def health(_port: int, **_options) -> dict | None:
+        asked.append(1)
+        return next(replies, None)
+
+    monkeypatch.setattr(gateway_service.setup_checks, "gateway_health", health)
+    restarts = gateway_service.supervise({"data_dir": str(tmp_path), "port": 1}, max_restarts=0, sleep=lambda _s: None, check_every=0,
+                                         command=[sys.executable, "-c", "import time; time.sleep(60)"])
+    assert restarts == 0 and len(asked) == 4 + gateway_service.SILENT_CHECKS
+    assert "has not answered 10 times in a row" in (tmp_path / "service.log").read_text(encoding="utf-8")
+
+
+def test_a_service_that_is_still_starting_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[int] = []
+
+    def health(_port: int, **_options) -> None:
+        asked.append(1)
+        if len(asked) > 3 * gateway_service.SILENT_CHECKS:
+            (tmp_path / gateway_service.STOP_FILE).write_text("stop", encoding="ascii")
+
+    monkeypatch.setattr(gateway_service.setup_checks, "gateway_health", health)
+    gateway_service.supervise({"data_dir": str(tmp_path), "port": 1}, sleep=lambda _s: None, check_every=0,
+                              command=[sys.executable, "-c", "import time; time.sleep(60)"])
+    assert "has not answered" not in (tmp_path / "service.log").read_text(encoding="utf-8")
+
+
+def test_a_service_too_busy_to_answer_is_still_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seen for real: an update asked for 1.5 seconds, heard nothing, and left the old service running."""
+    import socket
+    import threading
+    import time
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    silent = f"import socket,time\ns=socket.socket(); s.bind(('127.0.0.1',{port})); s.listen(); time.sleep(120)"
+    settings = {"data_dir": str(tmp_path), "port": port}
+    keeper = threading.Thread(target=gateway_service.supervise, args=(settings,), kwargs={"command": [sys.executable, "-c", silent]}, daemon=True)
+    keeper.start()
+    deadline = time.monotonic() + 60
+    while setup_checks.port_free(port) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not setup_checks.port_free(port)
+    monkeypatch.setattr(setup_checks, "gateway_health", lambda _port, timeout=1.5: None)
+    assert gateway_service.stop(settings) == (True, gateway_service.STOPPED)
+    keeper.join(30)
+    assert setup_checks.port_free(port) and not keeper.is_alive() and "stopped on request" in (tmp_path / "service.log").read_text(encoding="utf-8")
+
+
+def test_another_program_that_does_not_answer_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(setup_checks, "port_free", lambda _port: False)
+    monkeypatch.setattr(setup_checks, "gateway_health", lambda _port, timeout=1.5: None)
+    monkeypatch.setattr(gateway_service, "_listening_pid", lambda _port: 4242)
+    monkeypatch.setattr(gateway_service, "_kill_tree", lambda _pid: pytest.fail("it isn't known to be Chaser"))
+    ok, message = gateway_service.stop({"data_dir": str(tmp_path), "port": 1})
+    assert not ok and "left it alone" in message
+
+
 def test_a_refused_file_check_does_not_end_the_supervisor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Seen for real on a very busy computer: one WinError 1450 ended the supervisor, so nothing brought Chaser back."""
     real, looks = Path.exists, []
@@ -136,6 +197,25 @@ def test_a_service_that_cannot_be_started_is_tried_again(tmp_path: Path, monkeyp
     restarts = gateway_service.supervise({"data_dir": str(tmp_path), "port": 1}, max_restarts=2, sleep=waits.append, command=["never"])
     assert restarts == 2 and waits == [2, 5]
     assert "trouble starting the service" in (tmp_path / "service.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows opens the terminal window")
+def test_the_background_supervisor_has_a_hidden_console_so_no_window_can_end_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[int] = []
+
+    class Stopped:
+        def __init__(self, _command, **options) -> None:
+            started.append(options["creationflags"])
+
+        def poll(self) -> int:
+            return 1
+
+    monkeypatch.setattr(gateway_service.subprocess, "Popen", Stopped)
+    monkeypatch.setattr(setup_checks, "gateway_health", lambda *_args, **_options: None)
+    monkeypatch.setattr(setup_checks, "port_free", lambda _port: True)
+    gateway_service.start_detached({"data_dir": str(tmp_path), "port": 1})
+    # DETACHED_PROCESS (0x8) would leave it without one, and Windows then opens a blank window that ends it when closed.
+    assert len(started) == 1 and started[0] & 0x08000000 and not started[0] & 0x8
 
 
 class FakeRegistry:

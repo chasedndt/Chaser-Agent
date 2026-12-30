@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chaser-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "Standalone-first governed source review, memory, provenance, and eval harness."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -31,7 +31,7 @@ chaser = "chaser_agent.chaser_cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-chaser_agent = ["console/*", "console/fonts/*", "overlay/native/*", "browser/*.js"]
+chaser_agent = ["console/*", "console/fonts/*", "console/face/*", "overlay/native/*", "browser/*.js"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

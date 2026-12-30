@@ -27,6 +27,8 @@ import json
 import os
 import queue
 import shutil
+import socket
+import ssl
 import subprocess
 import threading
 import urllib.error
@@ -56,7 +58,13 @@ PASSED_ENVIRONMENT = (
 
 
 class McpError(RuntimeError):
-    """The server could not be reached or did not do what was asked. Messages are safe to show."""
+    """The server could not be reached or did not do what was asked. Messages are safe to show.
+
+    `unsent` is set only when the request certainly never reached the server, so nothing can have been done."""
+
+    def __init__(self, message: str, *, unsent: bool = False) -> None:
+        super().__init__(message)
+        self.unsent = unsent
 
 
 class McpRpcError(McpError):
@@ -153,7 +161,7 @@ class StdioTransport:
                 env=self.environment(), cwd=self.cwd or None, creationflags=NO_WINDOW,
             )
         except OSError as exc:
-            raise McpError(f"Could not start the server: {exc.strerror or type(exc).__name__}") from exc
+            raise McpError(f"Could not start the server: {exc.strerror or type(exc).__name__}", unsent=True) from exc
         self._process = process
         threading.Thread(target=self._pump, args=(process,), daemon=True, name="mcp-stdio-out").start()
         threading.Thread(target=self._pump_errors, args=(process,), daemon=True, name="mcp-stdio-err").start()
@@ -249,7 +257,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """A redirect could carry the server's token to another host, so none are followed."""
 
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
-        raise McpError(f"The server redirected to another address ({code}); Chaser doesn't follow MCP redirects")
+        raise McpError(f"The server redirected to another address ({code}); Chaser doesn't follow MCP redirects",
+                       unsent=code in (307, 308))  # Those two mean "ask there instead". The others can follow a request that was carried out.
 
 
 class HttpStatus(McpError):
@@ -306,7 +315,8 @@ class HttpTransport:
             raise HttpStatus(exc.code, body) from None
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
-            raise McpError(f"Could not reach the server: {reason}") from None
+            unsent = isinstance(reason, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError))
+            raise McpError(f"Could not reach the server: {reason}", unsent=unsent) from None
 
     def exchange(self, message: dict[str, Any], *, timeout: float | None = None,
                  headers: dict[str, str] | None = None) -> dict[str, Any]:

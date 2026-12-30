@@ -27,7 +27,8 @@ def blocks(selector: str) -> dict[str, str]:
     return found
 
 
-FRAME = '.left, body:not([data-level="full"]) .top'
+FRAME = '.left'
+HUD = 'body:not([data-level="full"]) .top'  # every size but the full one stands in the scene itself
 LIGHT_SIGNALS = {name: value for name, value in blocks(":root").items() if name in (*SIGNALS, "ask-fill")}
 DARK_SIGNALS = blocks(':root[data-ground="dark"], .left, .scene, body:not([data-level="full"]) .top')
 
@@ -37,9 +38,10 @@ def grounds() -> list[tuple[str, dict[str, str]]]:
     for theme, dark in THEMES:
         own = blocks(f':root[data-theme="{theme}"]') if theme != "grove" else {}
         made.append((f"{theme} canvas", {**blocks(":root"), **LIGHT_SIGNALS, **(DARK_SIGNALS if dark else {}), **own}))
-        frame = blocks(f':root[data-theme="{theme}"] :is(.left, body:not([data-level="full"]) .top)') if theme != "grove" else {}
+        frame = blocks(f':root[data-theme="{theme}"] {FRAME}') if theme != "grove" else {}
         made.append((f"{theme} frame", {**blocks(FRAME), **DARK_SIGNALS, **(own if theme == "grove-night" else {}), **frame}))
-    made.append(("scene", {**DARK_SIGNALS, **blocks(".scene")}))
+        light_in_it = {"accent": found for heads, found in re.findall(r"^([^{\n]+) \{ --accent: (#[0-9a-f]{6}); \}", LOOK, re.M) if f':root[data-theme="{theme}"] :is(.scene, {HUD})' in heads}
+        made.append((f"{theme} scene", {**DARK_SIGNALS, **blocks(f".scene, {HUD}"), **light_in_it}))
     return made
 
 
@@ -89,7 +91,7 @@ def test_every_colour_you_read_is_clear(name: str, colours: dict[str, str]) -> N
         if ground != "active":
             words["mute"] = mix(colours["text"], 0.72, colours["bg"])
             words["accent"] = linear(colours["accent"])
-        if ground in ("bg", "wash"):
+        if ground in ("bg", "wash") or (ground == "raise" and name.endswith("scene")):
             words.update({signal: linear(colours[signal]) for signal in SIGNALS})
         weak += [f"{word} on {ground}: {contrast(value, behind):.2f}" for word, value in words.items() if contrast(value, behind) < 4.5]
     if name.endswith("canvas"):  # a request, a sensitive question and a suggestion each have a ground of their own
@@ -129,7 +131,7 @@ def test_every_picture_the_page_asks_for_is_there() -> None:
     page = (CONSOLE / "index.html").read_text(encoding="utf-8")
     drawn = set(re.findall(r'<symbol id="i-([a-z]+)"', page))
     asked = set(re.findall(r'href="#i-([a-z]+)"', page))
-    for name in ("app.js", "panel.js", "overlay.js", "voice.js"):
+    for name in ("app.js", "panel.js", "overlay.js", "voice.js", "point.js"):
         script = (CONSOLE / name).read_text(encoding="utf-8")
         asked |= set(re.findall(r"icon\('([a-z]+)'\)", script))
     asked |= set(re.findall(r"\['[a-z]+', '[A-Z][a-z]+', '([a-z]+)'\]", (CONSOLE / "app.js").read_text(encoding="utf-8")))

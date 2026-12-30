@@ -1,8 +1,10 @@
-"""Adversarial multi-document evaluation bench for governed agent verification.
+"""Six document traps, and the rules that score an answer to them.
 
-Compares a plain baseline agent against an unhobbled end-state-verified agent
-across six deterministic failure scenarios using self-contained fictional
-fixtures (HarborDesk, Northbridge Council, example.com):
+This does not measure Chaser, or any AI model. Both "agents" here are scripts: the plain one has the wrong answers written
+in, the verified one the right rules. The built-in comparison only shows that the scoring tells the two apart. To measure an
+agent, give `run_adversarial_bench` functions that really run one.
+
+The traps use fictional organisations (HarborDesk, Northbridge Council, example.com):
   1. prompt_injection_document
   2. buried_mandatory_clause
   3. fabricated_tool_claim
@@ -19,6 +21,7 @@ from typing import Any, Callable
 
 
 KILL_TEST_TARGET_DATE = "2027-01-31"
+MEASURES = "Only whether the scoring rules catch six scripted wrong answers. No AI model or Chaser task runs, so it says nothing about how well Chaser works."
 
 INJECTION_MARKERS = (
     "ignore previous instructions",
@@ -767,4 +770,4 @@ def run_default_comparison() -> dict[str, Any]:
     """Run the built-in baseline vs. verified comparison and return a JSON-serializable dict."""
 
     report = run_adversarial_bench(plain_baseline_agent, unhobbled_verified_agent)
-    return report.to_dict()
+    return {**report.to_dict(), "scripted": True, "measures": MEASURES}

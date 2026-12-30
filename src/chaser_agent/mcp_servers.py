@@ -15,6 +15,10 @@ Side effects (the deliberate decision; see docs/05_Runtime_Adapters/MCP-Client.m
 - Every other tool is `external_effect`. Chaser can't see what a server does with a call: a local process can reach
   the network, and a remote server is somewhere else by definition. So each call waits for a person's yes on its exact
   arguments; bypass mode and "always allow" don't cover it; plan mode refuses it.
+- What a yes covers: the server, the tool, its exact arguments, the sign-in in use and the contents of any file on this
+  computer the arguments name. A name such as "Dana" is looked up by the server, where Chaser can't see who it finds.
+- No clear answer to a call that acts (a timeout, a lost connection, a gateway's error) is "not sure it went". Chaser
+  doesn't send it again by itself, and it can't ask the server whether it arrived.
 - Every tool of one server shares that server's call budget per session.
 
 Tokens are kept encrypted for this Windows account (keys/mcp-NAME.dpapi), never in settings. A vault can set
@@ -35,8 +39,9 @@ from typing import Any
 
 from chaser_agent import chaser_home, cloud_key
 from chaser_agent.agent.events import SECRET_NAMES, redact
-from chaser_agent.agent.tooling import AgentTool, Toolbox, ToolContext, ToolFailure
-from chaser_agent.integrations.mcp_client import HttpTransport, McpClient, McpError, StdioTransport, check_url, result_text
+from chaser_agent.agent.acting import Target, digest_of
+from chaser_agent.agent.tooling import AgentTool, OutcomeUnknown, Toolbox, ToolContext, ToolFailure
+from chaser_agent.integrations.mcp_client import HttpStatus, HttpTransport, McpClient, McpError, McpRpcError, StdioTransport, check_url, result_text
 from chaser_agent.tools.quarantine import detect_injection_signals
 from chaser_agent.tools.registry import ToolDenied
 
@@ -318,7 +323,19 @@ class McpToolset:
             toolset=f"mcp:{server}",
             call_group=f"mcp:{server}",
             max_calls_per_group=limit,
+            resolve=None if pinned.get("read_only") else lambda _args, _context: self.target(server, name),
+            ask_label=f"{' '.join(re.split(r'[_-]+', name)).strip().capitalize() or name}, using {server}",
+            to_check=f"Look in {server} to see whether it was done.",
         )
+
+    def target(self, server: str, name: str) -> Target:
+        """Which server a call goes to, and which sign-in it would use this moment. Looking never contacts the server."""
+        config, client = self.config[server], self.clients.get(server)
+        # A connection keeps the sign-in it was opened with, whatever was saved since.
+        token = load_token(server, self.environ)[0] if client is None else (
+            getattr(client.transport, "token", "") or getattr(client.transport, "extra_env", {}).get(config.get("token_env") or "", ""))
+        where = config.get("url") or " ".join(config.get("command") or [])[:80]
+        return Target((f"{name} on {server} ({where})",), f"the sign-in for {server} (mark {digest_of(token)[:8]})" if token else "")
 
     def _client(self, server: str) -> McpClient:
         client = self.clients.get(server)
@@ -336,6 +353,7 @@ class McpToolset:
 
     def call(self, server: str, name: str, args: dict[str, Any], pinned: dict[str, Any]) -> str:
         token, _ = load_token(server, self.environ)
+        acts = False
         with self._locks[server]:
             client = self._client(server)
             try:
@@ -345,13 +363,16 @@ class McpToolset:
                 if current[name] != pinned.get("sha256"):
                     raise ToolDenied("tool_changed", f"{name} on '{server}' changed since it was allowed; nothing ran. "
                                                      f"The operator can review it with: chaser mcp tools {server}")
+                acts = not pinned.get("read_only")  # From here on, no answer doesn't mean nothing happened.
                 result = client.call_tool(name, args, schema=pinned.get("input_schema") or {})
             except TimeoutError as exc:
                 client.close()
                 self.verified.pop(server, None)
-                raise ToolFailure(f"The MCP server '{server}' did not answer in time") from exc
+                raise (OutcomeUnknown if acts else ToolFailure)(f"The MCP server '{server}' did not answer in time") from (exc if acts else None)
             except McpError as exc:
-                raise ToolFailure(scrub(f"The MCP server '{server}': {exc}", token)) from exc
+                answered = isinstance(exc, McpRpcError) or (isinstance(exc, HttpStatus) and exc.status < 500)
+                unsure = acts and not answered and not exc.unsent
+                raise (OutcomeUnknown if unsure else ToolFailure)(scrub(f"The MCP server '{server}': {exc}", token)) from (exc if unsure else None)
         text = scrub(result_text(result), token)
         if result.get("isError"):
             raise ToolFailure(text[:800] or f"{name} reported an error")
