@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from chaser_agent import attention, companions, ecosystem_synergy, panel_http, setup_http, updates, watch, working
+from chaser_agent import attention, companions, ecosystem_synergy, fleet_sync, panel_http, setup_http, updates, watch, working
 from chaser_agent import __version__
 from chaser_agent.agent.events import with_io_retry
 from chaser_agent.agent.reasoners import BridgeReasoner
@@ -135,6 +135,8 @@ def handle_get(handler: Any) -> None:
         return
     if parts.path.startswith(working.PREFIX) and working.handle_get(handler, runtime):
         return
+    if parts.path == fleet_sync.PREFIX and fleet_sync.handle_get(handler, runtime):
+        return
     if parts.path == updates.PREFIX and updates.handle_get(handler):
         return
     if runtime.mind is not None and parts.path.startswith(watch.PREFIX) and watch.handle_get(handler, runtime.mind):
@@ -231,7 +233,7 @@ def is_agent_post(path: str) -> bool:
     route = urlsplit(path).path
     return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply", "/v1/agent/playbooks/decide", "/v1/agent/playbooks/back", "/v1/agent/checkpoints/recheck",
                      "/v1/agent/bench", SCHEDULE_RUN, DISMISS, CAPTURE_TO_KG, PROVIDER, PROVIDER_LOGIN} \
-        or route in setup_http.POSTS or route in panel_http.POSTS or route in companions.POSTS or route in watch.POSTS or route in working.POSTS or route == updates.PREFIX or bool(SESSION_ROUTE.fullmatch(route))
+        or route in setup_http.POSTS or route in panel_http.POSTS or route in companions.POSTS or route in watch.POSTS or route in working.POSTS or route in fleet_sync.POSTS or route == updates.PREFIX or bool(SESSION_ROUTE.fullmatch(route))
 
 
 def _text(request: dict[str, Any], name: str, *, required: bool = True) -> str | None:
@@ -283,6 +285,9 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
         return
     if route in working.POSTS:
         working.handle_post(handler, request)
+        return
+    if route in fleet_sync.POSTS:
+        fleet_sync.handle_post(handler, request)
         return
     if route in watch.POSTS and runtime.mind is not None:
         watch.handle_post(handler, runtime.mind, request)

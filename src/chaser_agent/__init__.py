@@ -1,5 +1,5 @@
 """Standalone-first Chaser Agent package."""
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 from .windows_questions import leave_wmi_alone as _leave_wmi_alone
 

@@ -33,7 +33,11 @@
   // --- The page. ---
 
   async function working(again, words) {
-    const [view, { targets }] = await Promise.all([api('/v1/agent/working'), api('/v1/agent/companions/targets').catch(() => ({ targets: [] }))]);
+    const [view, { targets }, fleet] = await Promise.all([
+      api('/v1/agent/working'),
+      api('/v1/agent/companions/targets').catch(() => ({ targets: [] })),
+      api('/v1/agent/fleet').catch(() => null),
+    ]);
     if (panel.shown() !== 'working') return;
     const before = again && $('view').querySelector('.view-body');
     const unfolded = new Set(before ? [...before.querySelectorAll('.task.open')].map((node) => node.dataset.key) : []);
@@ -47,7 +51,8 @@
     const sums = [[many('working'), 'working'], [many('needs'), 'waiting for you'], [many('failed'), 'failed'], [many('silent'), 'with no recent word']].filter(([count]) => count).map((pair) => pair.join(' ')).join(', ');
     body.append(el('p', 'lead', tasks.length ? `${sums ? `${sums}. ` : ''}Chaser never answers or stops another agent's task.`
       : 'No agent has said it\'s working. Connect one below and its tasks appear here, whichever AI runs it.'), line);
-    if (view.computers.length > 1) body.append(places(view.computers));
+    if (fleet && Array.isArray(fleet.peers) && fleet.peers.length) body.append(fleetPanel(fleet, failed));
+    else if (view.computers.length > 1) body.append(places(view.computers));
     if (view.offers.length) body.append(help(view.offers, body));
 
     const row = (task, group) => taskRow(task, group, { open: unfolded.has(task.key), targets, failed });
@@ -88,6 +93,52 @@
     rest.append(el('summary', '', title), ...rows);
     rest.open = Boolean(rest.querySelector('.task.open'));
     return rest;
+  }
+
+  // Live Chaser Multi-Sync & peer awareness (online/quiet-offline, ChaseOS bridge, and proactive KG/sync advisories).
+  function fleetPanel(fleet, failed) {
+    const s = fleet.summary || {};
+    const statusLine = fleet.chaseos_connected
+      ? `ChaseOS Multi-Sync live · ${s.online_computers || 1}/${s.total_computers || 1} online · ${s.shared_sessions || 0} shared sessions`
+      : `Exchange beacon mode · ${s.online_computers || 1}/${s.total_computers || 1} online · quiet offline awareness`;
+    const box = section('Chaser Multi-Sync', statusLine, 'places fleet-sync');
+    for (const p of fleet.peers || []) {
+      const row = el('div', 'place fleet-peer');
+      row.dataset.state = p.state || 'offline';
+      row.dataset.old = p.state === 'offline' ? 'yes' : 'no';
+      const bits = [
+        p.word || p.state,
+        p.version ? `v${p.version}` : '',
+        p.active_model ? p.active_model : '',
+        p.session_count || p.sessions_count ? `${p.session_count ?? p.sessions_count} sessions` : '',
+        !p.this && p.age_minutes != null && p.state === 'offline' ? `heard ${Math.round(p.age_minutes)}m ago` : '',
+      ].filter(Boolean).join(' · ');
+      row.append(el('b', '', p.this ? `${p.host} (this computer)` : p.host), el('span', '', bits));
+      box.append(row);
+    }
+    const advs = (fleet.advisories || []).slice(0, 4);
+    if (advs.length) {
+      const list = el('div', 'fleet-advisories');
+      for (const a of advs) {
+        const row = el('div', 'help-row fleet-adv');
+        row.dataset.severity = a.severity || 'info';
+        const words = el('div', 'words');
+        words.append(el('b', '', a.title || ''), el('span', '', a.detail || ''));
+        row.append(words);
+        if (fleet.chaseos_connected && a.action && a.action !== 'none' && a.action !== 'dispatch_prompt') {
+          const btn = button('control', a.action === 'drain_kg_inbox' ? 'Sync KG now' : a.action === 'refresh_kg_snapshot' ? 'Refresh snapshot' : 'Run now', () => {
+            btn.disabled = true;
+            api('/v1/agent/fleet/act', { action: a.action })
+              .then(() => working(true, `Completed: ${a.title}`))
+              .catch((err) => { btn.disabled = false; failed(err); });
+          });
+          row.append(btn);
+        }
+        list.append(row);
+      }
+      box.append(list);
+    }
+    return box;
   }
 
   // One line for each computer. One that hasn't been heard from says when it last was, and never a count.
