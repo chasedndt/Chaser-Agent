@@ -37,7 +37,7 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyProduct("Chaser Agent")]
 [assembly: AssemblyCompany("ChaseOS Ltd.")]
 [assembly: AssemblyDescription("The Chaser overlay for Windows")]
-[assembly: AssemblyVersion("0.2.1.0")]
+[assembly: AssemblyVersion("0.2.2.0")]
 
 namespace Chaser.Overlay
 {

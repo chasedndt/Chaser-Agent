@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+- **Quiet multi-computer awareness & Chaser Multi-Sync:** When paired computers share ChaseOS, Chaser shows every computer online or quietly offline, its live harness activity, and lets you inspect or trigger fleet sync actions from the Working Now panel without spam alerts.
+- In a long task, Chaser keeps every word of your instructions, however much else it has to shorten.
+- It finds file names inside saved results more reliably.
+
 ## 0.2.1
 
 - Chaser tells you when a new version is out, and links to it from Settings, About. It asks the public release page once a day, sends nothing about you or your computer, and never installs anything itself. You can turn it off there.
