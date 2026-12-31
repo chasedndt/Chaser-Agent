@@ -42,6 +42,7 @@
   let sites = [];
   let front = null;
   let synergy = null;
+  let fleet = null;
   let synergyOpen = false;
   let dragged = false;
   let press = null;
@@ -499,32 +500,87 @@
 
   const poll = () => hud.api('/v1/agent/attention').then(hear);
 
+  function drawFleetRail() {
+    const rail = $('fleet-rail');
+    if (!rail) return;
+    const peers = (fleet && Array.isArray(fleet.peers)) ? fleet.peers : [];
+    if (peers.length < 2 && !(fleet && fleet.chaseos_connected)) {
+      rail.hidden = true;
+      return;
+    }
+    const s = fleet.summary || {};
+    const online = Number(s.online_computers || peers.filter((p) => p.state === 'online').length);
+    const total = Number(s.total_computers || peers.length);
+    rail.hidden = false;
+    rail.dataset.tone = online >= total && total >= 2 ? 'online' : online > 0 ? 'partial' : 'offline';
+    const title = $('fleet-rail-title');
+    const sub = $('fleet-rail-sub');
+    if (title) title.textContent = `Multi-Sync · ${online}/${total} online`;
+    if (sub) sub.textContent = peers.map((p) => p.host).join(' ↔ ');
+    rail.onclick = () => window.chaserPanel && window.chaserPanel.open('working');
+  }
+
   function drawSynergy() {
-    if (!synergy || !synergy.systems || synergy.active_count < 2) {
+    drawFleetRail();
+    const peers = (fleet && Array.isArray(fleet.peers)) ? fleet.peers : [];
+    const hasFleet = peers.length >= 2 || Boolean(fleet && fleet.chaseos_connected);
+    const hasSynergy = Boolean(synergy && synergy.systems && synergy.active_count >= 2);
+    if (!hasSynergy && !hasFleet) {
       synergyBox.hidden = true;
       document.body.dataset.synergy = 'standalone';
       return;
     }
-    document.body.dataset.synergy = synergy.tier || 'synergy';
-    synergyBox.dataset.tier = synergy.tier || 'synergy';
+    document.body.dataset.synergy = (synergy && synergy.tier) || 'multisync';
+    synergyBox.dataset.tier = (synergy && synergy.tier) || 'multisync';
     synergyBox.hidden = false;
-    // One quiet line: what's connected, and an alert only when there is one. The rest is there when you press it.
-    const sec = synergy.security_telemetry || {};
+    // One quiet line: connected ChaseOS apps + live Multi-Sync computer status, with full detail on press.
+    const sec = (synergy && synergy.security_telemetry) || {};
     const alerts = Number(sec.blocked_24h || 0) + Number(sec.failed_totp_24h || 0);
     const leases = Number(sec.active_leases || 0);
-    const apps = ['personal_command', 'chaseos_studio', 'chaseos_cloud'].map((key) => synergy.systems[key]).filter(Boolean);
-    const head = button('synergy-line', '', 'Show what Chaser is connected to', () => { synergyOpen = !synergyOpen; drawSynergy(); });
+    const apps = hasSynergy ? ['personal_command', 'chaseos_studio', 'chaseos_cloud'].map((key) => synergy.systems[key]).filter(Boolean) : [];
+    const s = (fleet && fleet.summary) || {};
+    const online = Number(s.online_computers || peers.filter((p) => p.state === 'online').length);
+    const total = Number(s.total_computers || peers.length);
+    const headlineParts = [];
+    if (hasSynergy) {
+      const names = apps.filter((one) => one.detected).map((one) => one.name.replace(/^ChaseOS /, ''));
+      if (names.length) headlineParts.push(`With ${names.join(', ')}`);
+    }
+    if (hasFleet && total >= 2) {
+      headlineParts.push(`Multi-Sync ${online}/${total} online (${peers.map((p) => p.host).join(' ↔ ')})`);
+    } else if (hasFleet) {
+      headlineParts.push('ChaseOS Multi-Sync ready');
+    }
+    const head = button('synergy-line', '', 'Show Multi-Sync and connected ChaseOS apps', () => { synergyOpen = !synergyOpen; drawSynergy(); });
     head.setAttribute('aria-expanded', String(synergyOpen));
-    head.append(el('i'), el('span', '', `With ${apps.filter((one) => one.detected).map((one) => one.name.replace(/^ChaseOS /, '')).join(', ')}`));
+    head.dataset.tone = hasFleet && online < total ? 'partial' : 'online';
+    head.append(el('i'), el('span', '', headlineParts.join(' · ') || 'Connected'));
     if (alerts || leases) head.append(el('small', alerts ? 'is-alert' : '', alerts ? `${alerts} security alert${alerts === 1 ? '' : 's'} today` : `${leases} remote session${leases === 1 ? '' : 's'} on`));
+    else if (hasFleet && total >= 2 && online < total) head.append(el('small', '', `${total - online} quietly offline`));
     head.append(window.chaserLook.icon('down'));
     const nodes = [head];
     if (synergyOpen) {
       const body = el('div', 'synergy-body');
+      for (const p of peers) {
+        const isOnline = p.state === 'online';
+        const row = el('div', `synergy-app synergy-peer${isOnline ? ' is-live' : ''}`);
+        const detail = [
+          p.word || (isOnline ? 'Online' : 'Quietly offline'),
+          p.version ? `v${p.version}` : '',
+          p.sessions_count ? `${p.sessions_count} session${p.sessions_count === 1 ? '' : 's'}` : '',
+          p.kg && p.kg.snapshot_nodes ? `${Number(p.kg.snapshot_nodes).toLocaleString()} KG nodes` : '',
+        ].filter(Boolean).join(' · ');
+        row.append(el('i'), el('strong', '', p.this ? `${p.host} (this)` : p.host), el('small', '', detail));
+        body.append(row);
+      }
       for (const one of apps) {
         const row = el('div', `synergy-app${one.detected ? ' is-live' : ''}`);
         row.append(el('i'), el('strong', '', one.name), el('small', '', one.detail || ''));
         body.append(row);
+      }
+      if (hasFleet && window.chaserPanel) {
+        const openFleet = button('link synergy-open-fleet', 'Open Multi-Sync panel →', 'Open Working now Multi-Sync panel', () => window.chaserPanel.open('working'));
+        body.append(openFleet);
       }
       nodes.push(body);
     }
@@ -532,7 +588,11 @@
     if (hud) mark();
   }
 
-  const pollSynergy = () => hud && hud.api('/v1/agent/ecosystem').then((data) => { synergy = data; drawSynergy(); }).catch(() => {});
+  const pollSynergy = () => {
+    if (!hud) return;
+    hud.api('/v1/agent/ecosystem').then((data) => { synergy = data; drawSynergy(); }).catch(() => {});
+    hud.api('/v1/agent/fleet').then((data) => { fleet = data; drawSynergy(); }).catch(() => {});
+  };
 
   async function drawEarlier() {
     if (level !== 'full' || !hud) return;
