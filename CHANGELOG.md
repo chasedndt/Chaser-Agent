@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3
+
+- **Always-visible Multi-Sync status indicator:** Shows live paired-computer sync status (`Multi-Sync · N/N online`, connected computer names, versions, and Knowledge Graph snapshot status) directly in the left sidebar and above the Home/Chat composer with one-click jump to the full Multi-Sync panel — quiet when a peer is offline, zero spam alerts.
+
 ## 0.2.2
 
 - **Quiet multi-computer awareness & Chaser Multi-Sync:** When paired computers share ChaseOS, Chaser shows every computer online or quietly offline, its live harness activity, and lets you inspect or trigger fleet sync actions from the Working Now panel without spam alerts.
