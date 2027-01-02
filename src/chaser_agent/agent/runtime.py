@@ -141,6 +141,7 @@ class AgentRuntime:
         self.spend = SpendLedger(data_dir / "agent" / "spend")
         self.scheduler: Any = None  # agent/schedules.py, set by the service
         self.mind: Any = None  # watch.py, set by the service
+        self.journal: Any = None  # catch_up.py, set by the service
         self.memory: Any = None  # memory/book.py, set by the service: what the person chose to have remembered
         self.browser: Any = None  # browser/, set by the service
         # Told when a session starts waiting, hears back, finishes or is stopped: (session_id, status). Used to hand a web page back.

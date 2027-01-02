@@ -13,19 +13,23 @@ import json
 import os
 import socket
 import tempfile
+import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from chaser_agent import __version__
+from chaser_agent import __version__, attention
 
 PREFIX = "/v1/agent/fleet"
 ACT = f"{PREFIX}/act"
 POSTS = frozenset({ACT})
 PEER_STALE_MINUTES = 12.0
 PC_PORTS = (4320, 4327)
+FRESH_FOR = 10.0  # seconds one reading is shown before the next is made, behind it
+HELPERS = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "hermes": "Hermes", "chaser": "Chaser"}  # who can be given a job on another computer
 
 
 def _now_utc() -> datetime:
@@ -88,7 +92,7 @@ def _personal_command_session() -> tuple[int | None, str]:
     return None, ""
 
 
-def write_local_beacon(runtime: Any = None, port: int | None = None) -> Path | None:
+def write_local_beacon(runtime: Any = None, port: int | None = None, *, state: str = "online") -> Path | None:
     """Write this host's Chaser peer beacon to shared-records/<HOST>/chaser-peer.json (quiet, atomic)."""
     ex = _exchange_root()
     if not ex:
@@ -107,8 +111,8 @@ def write_local_beacon(runtime: Any = None, port: int | None = None) -> Path | N
             "schema": "chaseos.chaser-peer.v1",
             "host": host,
             "at": _now_iso(),
-            "state": "online",
-            "word": "Online",
+            "state": state,
+            "word": "Online" if state == "online" else "Switched off",
             "version": __version__,
             "port": port,
             "tier": "Chaser 24/7 Orchestrator",
@@ -177,8 +181,9 @@ def _read_exchange_peers(host: str) -> list[dict[str, Any]]:
         at_dt = _parse_iso(peer_data.get("at"))
         age_min = round(max(0.0, (now - at_dt).total_seconds() / 60.0), 1) if at_dt else None
         stale = age_min is None or age_min > PEER_STALE_MINUTES
-        state = "offline" if stale else str(peer_data.get("state") or "online")
-        word = "Offline (quiet)" if state == "offline" else ("Online" if state == "online" else "Idle")
+        told = str(peer_data.get("state") or "online")
+        state = "offline" if stale or told == "off" else told
+        word = "Chaser is switched off" if told == "off" and not stale else "Offline (quiet)" if state == "offline" else ("Online" if state == "online" else "Idle")
         out.append({
             "host": peer_host,
             "this": False,
@@ -195,9 +200,7 @@ def _read_exchange_peers(host: str) -> list[dict[str, Any]]:
 
 def fleet_snapshot(runtime: Any = None, port: int | None = None) -> dict[str, Any]:
     """Return Chaser Agent's live Multi-Sync fleet view (backed by Personal Command when live, else Exchange beacons)."""
-    host = _this_host()
     write_local_beacon(runtime, port=port)
-
     pc_port, pc_tok = _personal_command_session()
     if pc_port and pc_tok:
         pc_fleet = _http_json(
@@ -213,7 +216,12 @@ def fleet_snapshot(runtime: Any = None, port: int | None = None) -> dict[str, An
                 "local_chaser_version": __version__,
             }
 
-    # Standalone / Personal Command closed fallback: read directly from synced Exchange folder
+    return _standalone(runtime)
+
+
+def _standalone(runtime: Any = None) -> dict[str, Any]:
+    """With Personal Command closed or not there: read straight from the synced folder. It asks nothing over the network."""
+    host = _this_host()
     peers = [
         {
             "host": host,
@@ -286,35 +294,88 @@ def fleet_snapshot(runtime: Any = None, port: int | None = None) -> dict[str, An
     }
 
 
+class _Reading:
+    """The last reading, given at once. The next is made behind it: asking Personal Command can take seconds on a busy computer,
+    and the page used to wait for it every time it looked."""
+
+    def __init__(self) -> None:
+        self.found: dict[str, Any] | None = None
+        self.at = 0.0
+        self.busy = threading.Lock()
+
+    def current(self, runtime: Any, port: int | None) -> dict[str, Any]:
+        if (self.found is None or time.monotonic() - self.at > FRESH_FOR) and self.busy.acquire(blocking=False):
+            threading.Thread(target=self._again, args=(runtime, port), daemon=True, name="chaser-multi-sync").start()
+        found = self.found
+        return found if found is not None else {**_standalone(runtime), "checking": True}
+
+    def _again(self, runtime: Any, port: int | None) -> None:
+        try:
+            self.found = fleet_snapshot(runtime, port=port)
+        except Exception:  # noqa: BLE001 - one bad reading leaves the last one standing
+            pass
+        finally:
+            self.at = time.monotonic()
+            self.busy.release()
+
+    def forget(self) -> None:
+        self.at = 0.0
+
+
+reading = _Reading()
+
+
+def _send(port: int, token: str, path: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """Ask Personal Command to do something, and pass on its own reason when it says no."""
+    asked = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
+                                   headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": f"ChaserAgent/{__version__}", "X-ChaseInTech-Token": token})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(asked, timeout=timeout) as reply:
+            found = json.loads(reply.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as refused:
+        try:
+            why = json.loads(refused.read(4000).decode("utf-8", errors="replace")).get("error")
+        except (OSError, ValueError, AttributeError):
+            why = None
+        raise ValueError(attention.clean(why, 300) if isinstance(why, str) and why.strip() else "Personal Command didn't take it.") from refused
+    except (OSError, ValueError) as problem:
+        raise ValueError("Personal Command took too long to answer, so look there before trying again.") from problem
+    if not isinstance(found, dict):
+        raise ValueError("Personal Command could not complete that fleet action.")
+    return found
+
+
+def give(request: dict[str, Any]) -> dict[str, Any]:
+    """A job for an agent on one of your computers, by your press. It goes on the Agent Board, where approvals stay what they were."""
+    words, where, who = " ".join(str(request.get("goal") or "").split()), str(request.get("target_host") or "").strip().upper(), str(request.get("harness") or "claude")
+    if not words:
+        raise ValueError("Say what needs doing.")
+    if len(words) > 3000:
+        raise ValueError("That's too long to send. Put the detail in a file and name it.")
+    if not attention.COMPUTER.fullmatch(where):
+        raise ValueError("Choose the computer.")
+    if who not in HELPERS:
+        raise ValueError("Choose which AI should do it.")
+    port, token = _personal_command_session()
+    if not port or not token:
+        raise ValueError("Open Personal Command on this computer first. It carries jobs between your computers.")
+    title = attention.clean(request.get("title"), 90) or (words if len(words) <= 90 else words[:89].rsplit(" ", 1)[0] + "…")
+    found = _send(port, token, "/api/chaser/orchestrator/dispatch", {"title": title, "goal": words, "harness": who, "target_host": where}, 20.0)
+    sent = found.get("bus")
+    there = where == _this_host() or (isinstance(sent, dict) and sent.get("sent") is True)
+    return {**found, "words": f"{title} is on the Agent Board for {HELPERS[who]}" + (f" on {where}." if there else f", but word of it couldn't be sent to {where}. It will see it when its board next syncs.")
+            + " Posting, spending and signing in still need your yes."}
+
+
 def act(request: dict[str, Any]) -> dict[str, Any]:
     """Relay a safe fleet orchestration action to Personal Command (never bypasses hard approval gates)."""
     action = str(request.get("action") or "tick").strip()
-    pc_port, pc_tok = _personal_command_session()
-    if not pc_port or not pc_tok:
-        raise ValueError("Personal Command is not running on this computer; open it to run fleet actions.")
-    headers = {"X-ChaseInTech-Token": pc_tok}
     if action == "dispatch":
-        res = _http_json(
-            f"http://127.0.0.1:{pc_port}/api/chaser/orchestrator/dispatch",
-            timeout=15.0,
-            headers=headers,
-            body={
-                "title": str(request.get("title") or ""),
-                "goal": str(request.get("goal") or ""),
-                "harness": str(request.get("harness") or "claude"),
-                "target_host": str(request.get("target_host") or "auto"),
-            },
-        )
-    else:
-        res = _http_json(
-            f"http://127.0.0.1:{pc_port}/api/chaser/orchestrator/tick",
-            timeout=25.0,
-            headers=headers,
-            body={"action": action},
-        )
-    if not res:
-        raise ValueError("Personal Command could not complete that fleet action.")
-    return res
+        return give(request)
+    port, token = _personal_command_session()
+    if not port or not token:
+        raise ValueError("Personal Command is not running on this computer; open it to run fleet actions.")
+    return _send(port, token, "/api/chaser/orchestrator/tick", {"action": action}, 25.0)
 
 
 def handle_get(handler: Any, runtime: Any) -> bool:
@@ -322,7 +383,7 @@ def handle_get(handler: Any, runtime: Any) -> bool:
     if path != PREFIX:
         return False
     port = getattr(handler.server, "server_port", None)
-    handler._reply(200, fleet_snapshot(runtime, port=port))
+    handler._reply(200, reading.current(runtime, port))
     return True
 
 
@@ -331,7 +392,9 @@ def handle_post(handler: Any, request: dict[str, Any]) -> bool:
     if path != ACT:
         return False
     try:
-        handler._reply(200, act(request))
+        done = act(request)
+        reading.forget()
+        handler._reply(200, done)
     except ValueError as err:
         handler._error(400, "fleet_action_failed", str(err))
     return True

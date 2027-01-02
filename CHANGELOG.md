@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0
+
+**New**
+
+- **Catch up.** Come back after time away and the start page says what you missed: what finished, what failed and what needs you, whichever AI did it. The Catch up page has all of it on a timeline, for today, yesterday or the week. Say or type "what did I miss?" and the answer comes straight away, with no AI used. A private task is never in it.
+- **Catch up across your computers.** With a folder shared between them, each computer tells you what happened on both. Each writes only its own file there. Nothing leaves your computer until you share a folder.
+- **Give your other computer a job.** From Working now, when Personal Command connects them: say what needs doing, and choose the computer and the AI. It goes on the Agent Board, and posting, spending and signing in still wait for your yes.
+
+**Steadier**
+
+- Chaser comes back after the computer has been too busy to close it. Before, that could leave it off until you started it again.
+- If Chaser goes off by itself, its window brings it back. If you stopped it, it stays stopped.
+- It says when it was off and for how long, so you know what it may have missed.
+- Your other computers see Chaser even with its window closed, and hear when you close it.
+- Pages that show your other computers open at once, even when this one is very busy.
+
 ## 0.2.3
 
 - **Always-visible Multi-Sync status indicator:** Shows live paired-computer sync status (`Multi-Sync · N/N online`, connected computer names, versions, and Knowledge Graph snapshot status) directly in the left sidebar and above the Home/Chat composer with one-click jump to the full Multi-Sync panel — quiet when a peer is offline, zero spam alerts.

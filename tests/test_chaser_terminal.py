@@ -199,6 +199,82 @@ def test_a_service_that_cannot_be_started_is_tried_again(tmp_path: Path, monkeyp
     assert "trouble starting the service" in (tmp_path / "service.log").read_text(encoding="utf-8")
 
 
+class _SlowToEnd:
+    """A service on a computer so busy that it's still there long after it was told to end."""
+
+    def __init__(self, slow: int) -> None:
+        self.pid, self.returncode, self.slow, self.told = 4242, None, slow, []
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def kill(self) -> None:
+        self.told.append("kill")
+
+    terminate = kill
+
+    def wait(self, seconds: float) -> int:
+        if len(self.told) <= self.slow:
+            raise gateway_service.subprocess.TimeoutExpired("chaser", seconds)
+        self.returncode = 1
+        return 1
+
+
+@pytest.mark.parametrize("asked", ["restart", "stop"])
+def test_a_service_that_is_slow_to_end_does_not_end_the_supervisor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: str) -> None:
+    """Seen for real on 31 December: wait(30) ran out, the supervisor crashed on it, and Chaser stayed off for two days."""
+    children = [_SlowToEnd(slow=3), _SlowToEnd(slow=0)]
+    started: list[_SlowToEnd] = []
+
+    def start(*_args, **_options) -> _SlowToEnd:
+        started.append(children[len(started)])
+        return started[-1]
+
+    replies = iter([{"service": "chaser-agent"}])
+    monkeypatch.setattr(gateway_service.subprocess, "Popen", start)
+    monkeypatch.setattr(gateway_service, "_kill_tree", lambda _pid: started[-1].kill())
+    monkeypatch.setattr(gateway_service.setup_checks, "gateway_health", lambda _port, **_options: next(replies, None))
+    if asked == "stop":
+        monkeypatch.setattr(gateway_service, "_asked_to_stop", lambda _stop: bool(started))
+    restarts = gateway_service.supervise({"data_dir": str(tmp_path), "port": 1}, max_restarts=1, sleep=lambda _s: None, check_every=0, command=["service"]) \
+        if asked == "stop" else _supervise_once(tmp_path, started)
+    log = (tmp_path / "service.log").read_text(encoding="utf-8")
+    assert len(started[0].told) == 4 and "still ending after 90 s" in log
+    assert (restarts, len(started)) == ((0, 1) if asked == "stop" else (1, 2))
+
+
+def _supervise_once(folder: Path, started: list) -> int:
+    def sleep(_seconds: float) -> None:
+        if len(started) == 2:
+            started[1].returncode = 3  # the new one runs, and ends, so the test does too
+    return gateway_service.supervise({"data_dir": str(folder), "port": 1}, max_restarts=1, sleep=sleep, check_every=0, command=["service"])
+
+
+def test_only_one_supervisor_looks_after_a_folder(tmp_path: Path) -> None:
+    settings = {"data_dir": str(tmp_path), "port": 1}
+    held = gateway_service._hold(tmp_path)
+    assert gateway_service.looked_after(settings)
+    assert gateway_service.supervise(settings, max_restarts=0, sleep=lambda _s: None, command=["never"]) == 0
+    assert "another supervisor already looks after" in (tmp_path / "service.log").read_text(encoding="utf-8")
+    held.close()
+    assert not gateway_service.looked_after(settings)
+
+
+def test_chaser_is_only_brought_back_when_nobody_meant_it_to_be_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = {"data_dir": str(tmp_path), "port": 1}
+    monkeypatch.setattr(setup_checks, "port_free", lambda _port: True)
+    assert not gateway_service.may_revive(settings)  # it has never run here
+    (tmp_path / "service.json").write_text("{}", encoding="utf-8")
+    assert gateway_service.may_revive(settings)
+    held = gateway_service._hold(tmp_path)
+    assert not gateway_service.may_revive(settings)  # its supervisor is on it
+    held.close()
+    monkeypatch.setattr(gateway_service, "start_detached", lambda _settings, wait: (True, "back"))
+    assert gateway_service.revive(settings) == (True, "back") and not gateway_service.may_revive(settings)  # not again straight away
+    (tmp_path / gateway_service.REVIVED_FILE).unlink()
+    assert gateway_service.stop(settings)[0] and not gateway_service.may_revive(settings)  # you stopped it
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows opens the terminal window")
 def test_the_background_supervisor_has_a_hidden_console_so_no_window_can_end_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     started: list[int] = []

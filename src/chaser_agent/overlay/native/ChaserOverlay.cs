@@ -37,7 +37,7 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyProduct("Chaser Agent")]
 [assembly: AssemblyCompany("ChaseOS Ltd.")]
 [assembly: AssemblyDescription("The Chaser overlay for Windows")]
-[assembly: AssemblyVersion("0.2.3.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
 
 namespace Chaser.Overlay
 {
@@ -260,15 +260,16 @@ namespace Chaser.Overlay
         public string Origin { get { return "http://127.0.0.1:" + Port; } }
         public string Page { get { return Origin + "/?overlay=1#token=" + token; } }
 
-        /// <summary>Ask the Python side where the service is. It starts one only when told it may.</summary>
-        public bool Connect(bool mayStart)
+        /// <summary>Ask the Python side where the service is. It starts one only when told it may. Told it may revive, it brings back one
+        /// that's off when nobody stopped it, and leaves alone one that you did.</summary>
+        public bool Connect(bool mayStart, bool mayRevive = false)
         {
             if (string.IsNullOrEmpty(options.Python) || !File.Exists(options.Python))
             {
                 Message = "Start the overlay with: chaser overlay";
                 return false;
             }
-            var start = new ProcessStartInfo(options.Python, "-X utf8 -m chaser_agent.overlay connect" + (mayStart ? "" : " --no-start"))
+            var start = new ProcessStartInfo(options.Python, "-X utf8 -m chaser_agent.overlay connect" + (mayStart ? "" : mayRevive ? " --revive" : " --no-start"))
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
                 WorkingDirectory = Directory.Exists(options.Home) ? options.Home : AppDomain.CurrentDomain.BaseDirectory
@@ -497,7 +498,8 @@ namespace Chaser.Overlay
             try { Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true }); } catch (System.ComponentModel.Win32Exception) { }
         }
 
-        /// <summary>Find the service, off the window's thread. Only a person's action, or opening Chaser, may start one.</summary>
+        /// <summary>Find the service, off the window's thread. A person's action, or opening Chaser, may start one. A quiet check may only bring
+        /// back one that went off by itself.</summary>
         void Reach(bool mayStart)
         {
             if (quitting || view.CoreWebView2 == null) return;  // the page isn't ready yet: opening Chaser asks again when it is
@@ -506,7 +508,7 @@ namespace Chaser.Overlay
             connecting = true;
             Task.Factory.StartNew(delegate
             {
-                bool ok = service.Connect(mayStart);
+                bool ok = service.Connect(mayStart, true);
                 Later(delegate
                 {
                     connecting = false;

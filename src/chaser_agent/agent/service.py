@@ -29,7 +29,7 @@ GENERAL = WorkflowSpec(
     instructions=(
         "Help the operator with what they ask, using the tools you have. If you have no tool that can do it, say so plainly and say what would be needed. "
         "When they tell you something lasting about themselves, a project or how they like things done, suggest it once with memory_propose; they decide. "
-        "When they ask to be reminded, to have something watched or to note a goal, use watch_add. When they ask what's running, here or on another computer, look with agents_working. When they ask how something is going, look with watch_list first."
+        "When they ask to be reminded, to have something watched or to note a goal, use watch_add. When they ask what's running, here or on another computer, look with agents_working. When they ask what happened or what they missed, look with catch_up. When they ask how something is going, look with watch_list first."
     ),
     grants=BASE_GRANTS,
     max_steps=24,
@@ -172,10 +172,11 @@ def build_runtime(data_dir: Path, *, packs: tuple[Path, ...] = (), claude_model:
     runtime.mind = Watch()
     for tool in build_tools(runtime.mind):
         toolbox.register(tool)
-    from chaser_agent import chaser_home, working
+    from chaser_agent import catch_up, chaser_home, working
     from chaser_agent.agent.guards import Limits
 
-    for tool in working.build_tools(runtime):
+    runtime.journal = catch_up.Journal()
+    for tool in (*working.build_tools(runtime), *catch_up.build_tools(runtime)):
         toolbox.register(tool)
 
     settings = chaser_home.load()

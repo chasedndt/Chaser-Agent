@@ -92,18 +92,23 @@ def start(level: str | None = None, *, wait: float = 30) -> tuple[bool, str, dic
     return True, "Chaser is on your screen.", reply
 
 
-def connect(*, may_start: bool) -> dict[str, Any]:
-    """Where the service is and how to reach it, for the overlay program. Starts the service only if allowed."""
+def connect(*, may_start: bool, may_revive: bool = False) -> dict[str, Any]:
+    """Where the service is and how to reach it, for the overlay program. Starts the service only if allowed.
+
+    `may_revive` is for a window that lost it: Chaser comes back by itself when nobody meant it to be off. One you
+    stopped stays stopped.
+    """
     settings = chaser_home.load()
     port = int(settings["port"])
     health = setup_checks.on_port(port)
     if may_start and _left_over(health) and gateway_service.stop(settings)[0]:
         health = None  # it was running the version before an update, which can't serve this one's pages
     if not (health and health.get("service") == "chaser-agent"):
-        if not may_start:
+        reviving = not may_start and may_revive and gateway_service.may_revive(settings)
+        if not may_start and not reviving:
             return {"chaser_overlay": 1, "ok": False, "message": "Chaser isn't running."}
         try:
-            ok, message = gateway_service.start_detached(settings, wait=START_WAIT)
+            ok, message = (gateway_service.revive if reviving else gateway_service.start_detached)(settings, wait=START_WAIT)
         except (OSError, subprocess.SubprocessError) as exc:  # the window is the only place this can be said
             slow = isinstance(exc, subprocess.TimeoutExpired)
             ok, message = False, "Chaser took too long to start. This computer is very busy. Try again in a minute." if slow else f"Chaser couldn't start: {exc}"

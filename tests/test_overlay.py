@@ -343,18 +343,18 @@ def test_every_face_chaser_can_wear_has_its_layer() -> None:
     assert sum(path.stat().st_size for path in (CONSOLE / "face").glob("*.webp")) < 60_000
 
 
-@pytest.mark.parametrize("name", ["look.js", "overlay.js", "panel.js", "working.js", "voice.js", "point.js", "app.js"])
+@pytest.mark.parametrize("name", ["look.js", "overlay.js", "panel.js", "working.js", "catchup.js", "voice.js", "point.js", "app.js"])
 def test_the_page_never_turns_reported_words_into_markup(name: str) -> None:
     script = (CONSOLE / name).read_text(encoding="utf-8")
     assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(", script)
 
 
 def test_the_page_says_chaser_and_draws_no_pills() -> None:
-    for name in ("look.js", "overlay.js", "panel.js", "working.js", "voice.js", "point.js"):
+    for name in ("look.js", "overlay.js", "panel.js", "working.js", "catchup.js", "voice.js", "point.js"):
         script = (CONSOLE / name).read_text(encoding="utf-8")
         shown = re.findall(r"'([^'\n]*)'|`([^`\n]*)`", "\n".join(line for line in script.splitlines() if not line.strip().startswith("//")))
         assert not any("Chaser Agent" in a or "Chaser Agent" in b for a, b in shown), name
-    for name in ("look.css", "overlay.css", "app.css", "panel.css", "working.css"):
+    for name in ("look.css", "overlay.css", "app.css", "panel.css", "working.css", "catchup.css"):
         style = (CONSOLE / name).read_text(encoding="utf-8")
         assert all(float(size) <= 12 for size in re.findall(r"border-radius:\s*(\d+(?:\.\d+)?)px", style)) and "999" not in style, name
 
@@ -428,7 +428,7 @@ def test_a_command_reaches_the_pipe_and_its_answer_comes_back(monkeypatch: pytes
 def test_a_start_asked_for_during_a_quiet_check_is_kept_and_no_check_runs_before_the_page_is_ready() -> None:
     source = (builder.NATIVE / "ChaserOverlay.cs").read_text(encoding="utf-8")
     reach = source.split("void Reach(bool mayStart)")[1].split("void RereadKeys()")[0]
-    assert reach.index("view.CoreWebView2 == null) return") < reach.index("startNext |= mayStart; return") < reach.index("service.Connect(mayStart)")
+    assert reach.index("view.CoreWebView2 == null) return") < reach.index("startNext |= mayStart; return") < reach.index("service.Connect(mayStart, true)")
     assert reach.index("connecting = false;") < reach.index("if (StartWaiting(ok)) return;")
     assert "StartWaiting(ok);" in source.split("void RereadKeys()")[1].split("void Later(")[0]
 

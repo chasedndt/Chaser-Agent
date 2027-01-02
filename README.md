@@ -68,6 +68,7 @@ WhatsApp and Microsoft Teams are next; both need a hosted relay, because their o
 - **You can see its memory.** Chaser suggests, you keep, change or delete, and each task shows which memories it used and why.
 - **Everything is on record:** where it went, what it did, who said yes and what was refused, in one list you can search and check.
 - **One list of what needs you,** from Chaser and from your other agents. `chaser attention setup claude-code` (or `codex`) prints the hook to add.
+- **Come back and catch up.** Ask "what did I miss?" and see what finished, failed or needs you, whichever AI did it, on a timeline. Share a folder and it covers your other computers too.
 - **A private copy to carry:** `chaser overlay package FOLDER` makes a folder with `Chaser.exe` and everything it needs. Nothing to install.
 
 The same in the terminal: `chaser memory`, `chaser sites` and `chaser record`. How it works, and its limits: [Chaser on the desktop](docs/01_Product/Chaser-Agent-Desktop-Overlay.md).

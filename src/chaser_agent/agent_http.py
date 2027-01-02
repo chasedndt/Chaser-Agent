@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from chaser_agent import attention, companions, ecosystem_synergy, fleet_sync, panel_http, setup_http, updates, watch, working
+from chaser_agent import attention, catch_up, companions, ecosystem_synergy, fleet_sync, panel_http, setup_http, updates, watch, working
 from chaser_agent import __version__
 from chaser_agent.agent.events import with_io_retry
 from chaser_agent.agent.reasoners import BridgeReasoner
@@ -37,6 +37,8 @@ CONSOLE_FILES = {
     "/console/fonts/geist-mono.woff2": ("fonts/geist-mono.woff2", "font/woff2"),
     "/console/overlay.js": ("overlay.js", "text/javascript; charset=utf-8"),
     "/console/working.js": ("working.js", "text/javascript; charset=utf-8"),
+    "/console/catchup.js": ("catchup.js", "text/javascript; charset=utf-8"),
+    "/console/catchup.css": ("catchup.css", "text/css; charset=utf-8"),
     "/console/overlay.css": ("overlay.css", "text/css; charset=utf-8"),
     "/console/working.css": ("working.css", "text/css; charset=utf-8"),
 }
@@ -134,6 +136,8 @@ def handle_get(handler: Any) -> None:
     if parts.path.startswith(companions.PREFIX) and companions.handle_get(handler):
         return
     if parts.path.startswith(working.PREFIX) and working.handle_get(handler, runtime):
+        return
+    if parts.path == catch_up.PREFIX and runtime.journal is not None and catch_up.handle_get(handler, runtime):
         return
     if parts.path == fleet_sync.PREFIX and fleet_sync.handle_get(handler, runtime):
         return
@@ -233,7 +237,7 @@ def is_agent_post(path: str) -> bool:
     route = urlsplit(path).path
     return route in {"/v1/agent/sessions", "/v1/agent/reasoner/reply", "/v1/agent/playbooks/decide", "/v1/agent/playbooks/back", "/v1/agent/checkpoints/recheck",
                      "/v1/agent/bench", SCHEDULE_RUN, DISMISS, CAPTURE_TO_KG, PROVIDER, PROVIDER_LOGIN} \
-        or route in setup_http.POSTS or route in panel_http.POSTS or route in companions.POSTS or route in watch.POSTS or route in working.POSTS or route in fleet_sync.POSTS or route == updates.PREFIX or bool(SESSION_ROUTE.fullmatch(route))
+        or route in setup_http.POSTS or route in panel_http.POSTS or route in companions.POSTS or route in watch.POSTS or route in catch_up.POSTS or route in working.POSTS or route in fleet_sync.POSTS or route == updates.PREFIX or bool(SESSION_ROUTE.fullmatch(route))
 
 
 def _text(request: dict[str, Any], name: str, *, required: bool = True) -> str | None:
@@ -285,6 +289,12 @@ def handle_post(handler: Any, request: dict[str, Any]) -> None:
         return
     if route in working.POSTS:
         working.handle_post(handler, request)
+        return
+    if route in catch_up.POSTS and runtime.journal is not None:
+        catch_up.handle_post(handler, runtime)
+        return
+    if route == watch.SAY and runtime.journal is not None and (caught := catch_up.answer(runtime, str(request.get("text") or ""))):
+        handler._reply(200, caught)
         return
     if route in fleet_sync.POSTS:
         fleet_sync.handle_post(handler, request)

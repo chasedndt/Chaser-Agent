@@ -151,6 +151,22 @@ def summary(data_dir: Path, *, hours: float = 24.0) -> dict[str, Any]:
             "last_cut_off": {key: cut[-1].get(key) for key in ("last_seen", "computer_restarted")} if cut else None}
 
 
+def off_between(data_dir: Path, since: float, until: float, *, at_least: float = 0.0) -> list[dict[str, Any]]:
+    """The times no service ran with this folder, between two moments: from, to, and why it had ended."""
+    found, ended, why = [], None, ""
+    for row in read(data_dir)[1]:
+        at = _seconds(row.get("at"))
+        if row["event"] == "stopped":
+            ended, why = at, "closed"
+        elif row["event"] == "cut_off":  # written by the next to start, so when it was last alive is the time that counts
+            ended, why = _seconds(row.get("last_seen")), "restarted" if row.get("computer_restarted") else "cut off"
+        elif row["event"] == "starting" and ended and at:
+            if at - ended >= at_least and at > since and ended < until:
+                found.append({"from": max(ended, since), "to": min(at, until), "why": why})
+            ended = None
+    return found
+
+
 def wait_for_port(host: str, port: int, *, seconds: float = PORT_WAIT_SECONDS) -> bool:
     """Whether this process can have the port to itself. Connections from a service that just stopped can hold it for a few seconds."""
     deadline = time.monotonic() + seconds
