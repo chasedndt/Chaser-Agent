@@ -38,13 +38,19 @@
     return row;
   }
 
+  // Drawn again only when it says something new: a press begins by telling Chaser you're here, and the button under it must still be there when it ends.
+  let drawn = '';
   function card(story) {
     const box = $('caught-up');
+    const ago = `Since you last looked, ${length(story.now - story.left)} ago`;
+    const says = JSON.stringify([story.waiting, story.words, story.left, story.lines.map((one) => [one.task, one.state, one.at, one.title])]);
+    if (says === drawn && box.firstChild) { box.firstChild.textContent = ago; box.hidden = false; return; }
+    drawn = says;
     if (!story.waiting) { box.hidden = true; box.replaceChildren(); return; }
     const urgent = story.lines.filter((one) => one.state !== 'asked').sort((one, other) => ORDER.indexOf(one.state) - ORDER.indexOf(other.state) || other.at - one.at);
     const acts = el('div', 'acts');
-    acts.append(button('control', 'See everything', () => panel.open('catchup', {})), button('link', 'Got it', () => { box.hidden = true; api('/v1/agent/catch-up/done', {}).catch(() => {}); }));
-    box.replaceChildren(el('p', 'caught-when', `Since you last looked, ${length(story.now - story.left)} ago`), el('h3', '', story.words), ...urgent.slice(0, 3).map((one) => line(one, story.now)), acts);
+    acts.append(button('control', 'See everything', () => panel.open('catchup', {})), button('link', 'Got it', () => { box.hidden = true; box.replaceChildren(); api('/v1/agent/catch-up/done', {}).catch(() => {}); }));
+    box.replaceChildren(el('p', 'caught-when', ago), el('h3', '', story.words), ...urgent.slice(0, 3).map((one) => line(one, story.now)), acts);
     box.hidden = false;
   }
 

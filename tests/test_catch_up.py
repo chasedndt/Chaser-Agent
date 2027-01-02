@@ -280,3 +280,10 @@ def test_the_routes_need_the_token_and_the_words_need_no_ai(tmp_path: Path, runt
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_first_press_on_the_card_is_not_lost() -> None:
+    """A press begins by saying you're here, which asks again. The same answer must leave the button under it alone."""
+    source = (Path(catch_up.__file__).parent / "console" / "catchup.js").read_text(encoding="utf-8")
+    card = source.split("function card(story)")[1].split("const refresh")[0]
+    assert card.index("says === drawn") < card.index("replaceChildren(el(")

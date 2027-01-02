@@ -14,6 +14,7 @@
 - If Chaser goes off by itself, its window brings it back. If you stopped it, it stays stopped.
 - It says when it was off and for how long, so you know what it may have missed.
 - Your other computers see Chaser even with its window closed, and hear when you close it.
+- The first press on the Catch up card always counts.
 - Pages that show your other computers open at once, even when this one is very busy.
 
 ## 0.2.3
