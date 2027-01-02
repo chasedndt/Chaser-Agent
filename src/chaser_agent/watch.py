@@ -330,6 +330,7 @@ class Watch:
                 self._write(everything)
                 if before is not None:
                     (before / f"{self.host()}.json").unlink(missing_ok=True)
+                    (before / "catch-up" / f"{self.host()}.json").unlink(missing_ok=True)  # catch_up.py's share of it
         return self.sharing()
 
     def sharing(self) -> dict[str, Any]:

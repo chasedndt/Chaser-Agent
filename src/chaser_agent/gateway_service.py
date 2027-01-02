@@ -8,7 +8,8 @@
 The supervisor restarts the service after a crash, waiting longer each time (2 s up to a minute), and
 starts over once the service has stayed up for two minutes. A service that is still there but has stopped answering
 is restarted too. A stop request is a file in the data
-folder, so stopping is clean and never races a restart. The supervisor itself runs no jobs: the service
+folder, so stopping is clean and never races a restart. Only one supervisor looks after a data folder at a time, and if it
+has gone, the window brings Chaser back, unless you were the one who stopped it. The supervisor itself runs no jobs: the service
 answers the HUD, the terminal and its packs, and starts the schedules the person set with `chaser schedule`.
 """
 
@@ -22,11 +23,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from chaser_agent import setup_checks
+from chaser_agent import service_record, setup_checks
 
 SUPERVISOR_PID = "gateway.pid"
 SERVICE_PID = "service.pid"
 STOP_FILE = "gateway.stop"
+LOCK_FILE = "gateway.lock"  # held while a supervisor runs. The system lets go of it however that process ends.
+OFF_FILE = "gateway.off"  # you stopped Chaser, so nothing brings it back until you start it
+REVIVED_FILE = "gateway.revived"  # when a window last brought it back
+REVIVE_EVERY = 120  # seconds between tries at that
+END_WAIT = 30  # seconds to wait for the service to end before asking again
 BACKOFF = (2, 5, 15, 30, 60)
 CHECK_EVERY = 30  # seconds between asking the service whether it's there
 SILENT_CHECKS = 10  # five minutes of no answer: a busy computer can be slow for a minute or two, and a restart cuts work off
@@ -76,6 +82,64 @@ def _asked_to_stop(stop: Path) -> bool:
         return False
 
 
+def _end(child: Any, log: Path, *, politely: bool = False) -> None:
+    """End the service, however long that takes. Seen for real: a computer so busy that the process was still there 30
+    seconds after it was told to end. The supervisor took that as an error and ended too, and nothing brought Chaser back."""
+    tries = 0
+    while child.poll() is None:
+        try:
+            child.terminate() if politely and not tries else child.kill() if tries < 2 else _kill_tree(child.pid)
+        except (OSError, subprocess.SubprocessError) as problem:
+            _note(log, f"trouble ending the service: {problem}")
+        try:
+            child.wait(END_WAIT)
+        except subprocess.TimeoutExpired:
+            tries += 1
+            _note(log, f"the service is still ending after {tries * END_WAIT} s. This computer is very busy. Asking it again")
+
+
+def _hold(folder: Path) -> Any:
+    """The open lock file if this process may look after the folder, or None if another supervisor already does."""
+    handle = open(folder / LOCK_FILE, "a+b")
+    if service_record._lock(handle):
+        return handle
+    handle.close()
+    return None
+
+
+def looked_after(settings: dict[str, Any]) -> bool:
+    """Whether a supervisor is there, which will bring the service back by itself."""
+    try:
+        handle = _hold(Path(settings["data_dir"]))
+    except OSError:
+        return False
+    if handle is None:
+        return True
+    handle.close()
+    return False
+
+
+def may_revive(settings: dict[str, Any]) -> bool:
+    """Whether Chaser is off and nobody meant it to be: it has run here, you didn't stop it, and no supervisor is on it."""
+    folder = Path(settings["data_dir"])
+    try:
+        if (folder / OFF_FILE).exists() or not (folder / "service.json").exists():
+            return False
+        tried = folder / REVIVED_FILE
+        if tried.exists() and 0 <= time.time() - tried.stat().st_mtime < REVIVE_EVERY:
+            return False
+    except OSError:
+        return False
+    return setup_checks.port_free(int(settings["port"])) and not looked_after(settings)
+
+
+def revive(settings: dict[str, Any], *, wait: float = 60) -> tuple[bool, str]:
+    folder = Path(settings["data_dir"])
+    (folder / REVIVED_FILE).write_text("tried", encoding="ascii")
+    _note(folder / "service.log", "Chaser was off and nobody had stopped it, so its window is starting it again")
+    return start_detached(settings, wait=wait)
+
+
 def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, sleep: Callable[[float], None] = time.sleep,
               command: list[str] | None = None, healthy_after: float = HEALTHY_AFTER,
               check_every: float = CHECK_EVERY) -> int:
@@ -84,7 +148,12 @@ def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, slee
     if not folder.exists():
         setup_checks.make_private_folder(folder)
     log, stop = folder / "service.log", folder / STOP_FILE
-    stop.unlink(missing_ok=True)
+    held = _hold(folder)
+    if held is None:
+        _note(log, "another supervisor already looks after Chaser here, so this one isn't needed")
+        return 0
+    for name in (STOP_FILE, OFF_FILE):
+        (folder / name).unlink(missing_ok=True)
     (folder / SUPERVISOR_PID).write_text(str(os.getpid()), encoding="ascii")
     if command is None:  # the real service, not a test's stand-in: serve any messaging channels beside it
         from chaser_agent import channels
@@ -105,16 +174,18 @@ def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, slee
             answered, silent, asked = False, 0, time.monotonic()
             while child is not None and child.poll() is None:
                 if _asked_to_stop(stop):
-                    child.terminate()
-                    child.wait(30)
+                    _end(child, log, politely=True)
                     break
                 if time.monotonic() - asked >= check_every:
-                    there = setup_checks.gateway_health(int(settings["port"]), timeout=10) is not None
+                    try:
+                        there = setup_checks.gateway_health(int(settings["port"]), timeout=10) is not None
+                    except Exception as problem:  # noqa: BLE001 - whatever went wrong in asking, the service is still looked after
+                        _note(log, f"trouble asking whether the service is there: {type(problem).__name__}: {problem}")
+                        there = False
                     answered, silent, asked = answered or there, 0 if there else silent + 1, time.monotonic()
                     if answered and silent >= SILENT_CHECKS:  # one that never answered is still starting
                         _note(log, f"the service has not answered {silent} times in a row, so it is being restarted")
-                        child.kill()
-                        child.wait(30)
+                        _end(child, log)
                         break
                 sleep(0.5)
             if _asked_to_stop(stop):
@@ -127,9 +198,16 @@ def supervise(settings: dict[str, Any], *, max_restarts: int | None = None, slee
                 return restarts
             restarts += 1
             sleep(wait)
+            if _asked_to_stop(stop):
+                _note(log, "stopped on request")
+                return restarts
     finally:
         for name in (SUPERVISOR_PID, SERVICE_PID, STOP_FILE):
-            (folder / name).unlink(missing_ok=True)
+            try:
+                (folder / name).unlink(missing_ok=True)
+            except OSError:
+                pass  # a very busy Windows can refuse this too, and the next supervisor writes its own
+        held.close()
 
 
 def start_detached(settings: dict[str, Any], *, wait: float = 60) -> tuple[bool, str]:
@@ -143,7 +221,10 @@ def start_detached(settings: dict[str, Any], *, wait: float = 60) -> tuple[bool,
     folder = Path(settings["data_dir"])
     if not folder.exists():
         setup_checks.make_private_folder(folder)
+    (folder / OFF_FILE).unlink(missing_ok=True)
     log = folder / "service.log"
+    if looked_after(settings):  # it's between two tries at the service: a second supervisor would only get in its way
+        return _answer(port, wait, log)
     command = [sys.executable, "-X", "utf8", "-m", "chaser_agent", "gateway", "run"]
     with open(str(log) + ".supervisor", "ab") as out:
         try:
@@ -153,9 +234,13 @@ def start_detached(settings: dict[str, Any], *, wait: float = 60) -> tuple[bool,
         except OSError:
             process = subprocess.Popen(command, cwd=str(folder), env=_env(), stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                        creationflags=FLAGS, start_new_session=os.name != "nt", close_fds=True)
+    return _answer(port, wait, log, lambda: process.poll() is not None and not looked_after(settings))
+
+
+def _answer(port: int, wait: float, log: Path, gave_up: Callable[[], bool] = lambda: False) -> tuple[bool, str]:
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
-        if process.poll() is not None:
+        if gave_up():
             return False, f"Chaser stopped as it started. See {log}.err"
         health = setup_checks.gateway_health(port, timeout=1)
         if health and health.get("service") == "chaser-agent":
@@ -190,7 +275,13 @@ def _kill_tree(pid: int) -> None:
 def stop(settings: dict[str, Any]) -> tuple[bool, str]:
     """Stop the service and its supervisor. Only a free port counts as stopped: no answer can just mean a busy computer."""
     port, folder = int(settings["port"]), Path(settings["data_dir"])
+    if folder.exists():
+        (folder / OFF_FILE).write_text("stopped on purpose", encoding="ascii")
     if setup_checks.port_free(port):
+        if folder.exists() and looked_after(settings):  # between two tries at starting it
+            (folder / STOP_FILE).write_text("stop", encoding="ascii")
+            _until(lambda: not looked_after(settings), STOP_WAIT)
+            return True, STOPPED
         return True, "Chaser isn't running."
     health = setup_checks.on_port(port)
     if health and health.get("service") != "chaser-agent":

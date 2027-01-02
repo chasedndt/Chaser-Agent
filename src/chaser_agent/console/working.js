@@ -98,9 +98,7 @@
   // Live Chaser Multi-Sync & peer awareness (online/quiet-offline, ChaseOS bridge, and proactive KG/sync advisories).
   function fleetPanel(fleet, failed) {
     const s = fleet.summary || {};
-    const statusLine = fleet.chaseos_connected
-      ? `ChaseOS Multi-Sync live · ${s.online_computers || 1}/${s.total_computers || 1} online · ${s.shared_sessions || 0} shared sessions`
-      : `Exchange beacon mode · ${s.online_computers || 1}/${s.total_computers || 1} online · quiet offline awareness`;
+    const statusLine = [`${s.online_computers || 1} of ${s.total_computers || 1} computers on`, fleet.chaseos_connected ? 'through Personal Command' : 'from your shared folder', fleet.checking ? 'checking again' : ''].filter(Boolean).join(', ');
     const box = section('Chaser Multi-Sync', statusLine, 'places fleet-sync');
     for (const p of fleet.peers || []) {
       const row = el('div', 'place fleet-peer');
@@ -110,10 +108,10 @@
         p.word || p.state,
         p.version ? `v${p.version}` : '',
         p.active_model ? p.active_model : '',
-        p.session_count || p.sessions_count ? `${p.session_count ?? p.sessions_count} sessions` : '',
+        p.session_count || p.sessions_count ? plural(p.session_count ?? p.sessions_count, 'session') : '',
         !p.this && p.age_minutes != null && p.state === 'offline' ? `heard ${Math.round(p.age_minutes)}m ago` : '',
       ].filter(Boolean).join(' · ');
-      row.append(el('b', '', p.this ? `${p.host} (this computer)` : p.host), el('span', '', bits));
+      row.append(el('b', '', p.this ? `${p.host}, this one` : p.host), el('span', '', bits));
       box.append(row);
     }
     const advs = (fleet.advisories || []).slice(0, 4);
@@ -138,6 +136,46 @@
       }
       box.append(list);
     }
+    const others = (fleet.peers || []).filter((p) => !p.this);
+    if (fleet.chaseos_connected && others.length) box.append(give(others));
+    return box;
+  }
+
+  // A job for an agent on another computer. It goes on the Agent Board by your press, and your approvals stay where they were.
+  const HELPERS = [['claude', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['hermes', 'Hermes'], ['chaser', 'Chaser']];
+  function give(others) {
+    const box = el('div', 'give more-later');
+    const line = status();
+    const pick = (name, choices) => {
+      const label = el('label', '', name);
+      const list = el('select');
+      for (const [value, words] of choices) { const one = el('option', '', words); one.value = value; list.append(one); }
+      label.append(list);
+      return [label, list];
+    };
+    const show = button('control', `Give ${others.length === 1 ? others[0].host : 'another computer'} a job`, () => {
+      const form = el('div', 'give-form more');
+      const words = el('textarea');
+      words.placeholder = 'What needs doing? Say what done looks like.';
+      words.setAttribute('aria-label', 'What needs doing');
+      words.maxLength = 3000;
+      const [where, computer] = pick('On', others.map((p) => [p.host, p.state === 'online' ? p.host : `${p.host}, when it's back`]));
+      const [who, helper] = pick('With', HELPERS);
+      const go = button('control', 'Put it on the board', () => {
+        go.disabled = true;
+        tell(line, 'Sending…');
+        api('/v1/agent/fleet/act', { action: 'dispatch', goal: words.value, target_host: computer.value, harness: helper.value })
+          .then((done) => { form.remove(); show.hidden = false; tell(line, done.words); })
+          .catch((error) => { go.disabled = false; tell(line, error.message, true); });
+      });
+      const row = el('div', 'give-row');
+      row.append(where, who, go, button('link', 'Never mind', () => { form.remove(); show.hidden = false; tell(line, ''); }));
+      form.append(words, row);
+      show.hidden = true;
+      box.insertBefore(form, line);
+      words.focus();
+    });
+    box.append(show, line);
     return box;
   }
 

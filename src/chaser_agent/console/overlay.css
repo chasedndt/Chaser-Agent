@@ -443,7 +443,8 @@ body:is([data-level="bar"], [data-level="panel"]) .tools .icon { width: 17px; he
 
 .need { display: grid; gap: 1px; width: 100%; padding: 7px 8px; }
 button.need:hover .need-title { color: var(--accent); }
-.need-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.need-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; white-space: nowrap; }
+.need-head .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .who { color: var(--who); font-size: .8125rem; font-weight: 600; }
 .need small { color: var(--mute); font-variant-numeric: tabular-nums; }
 .need-title { font-weight: 520; line-height: 1.36; overflow-wrap: anywhere; }

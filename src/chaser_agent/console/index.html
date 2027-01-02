@@ -12,9 +12,11 @@
 <link rel="stylesheet" href="/console/panel.css">
 <link rel="stylesheet" href="/console/overlay.css">
 <link rel="stylesheet" href="/console/working.css">
+<link rel="stylesheet" href="/console/catchup.css">
 <script src="/console/look.js"></script>
 <script src="/console/panel.js" defer></script>
 <script src="/console/working.js" defer></script>
+<script src="/console/catchup.js" defer></script>
 <script src="/console/voice.js" defer></script>
 <script src="/console/overlay.js" defer></script>
 <script src="/console/point.js" defer></script>
@@ -30,6 +32,7 @@
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.2 4.8 6v5.8c0 4.3 3 7.4 7.2 9 4.2-1.600 7.200-4.700 7.200-9V6zM8.800 12l2.300 2.300 4.200-4.600"/></symbol>
   <symbol id="i-unsure" viewBox="0 0 24 24"><path d="M8 8.800a4 4 0 1 1 5.900 3.500c-1.300.7-1.900 1.500-1.900 2.900M12 19.200v.1"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 7.200V12l3.300 2"/></symbol>
+  <symbol id="i-catchup" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.600-5.900L4 8.500M4 4v4.500h4.500M12 8v4.300l3 1.800"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7.500h9M18.500 7.500H20M4 16.500h1.500M11 16.500h9"/><circle cx="15.700" cy="7.500" r="2.500"/><circle cx="8.300" cy="16.500" r="2.500"/></symbol>
   <symbol id="i-web" viewBox="0 0 24 24"><path d="M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM3.500 12h17M12 3.500c5 5 5 12 0 17M12 3.500c-5 5-5 12 0 17"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3.500h8l4 4v13H6zM14 3.500v4h4M9 12h6M9 15.500h6"/></symbol>
@@ -91,6 +94,7 @@
         <button type="button" class="new-task" id="new-task"><svg class="icon"><use href="#i-plus"/></svg><span>New task</span></button>
         <button type="button" data-view="chat" aria-current="page"><svg class="icon"><use href="#i-chat"/></svg><span>Chat</span></button>
         <button type="button" data-view="working"><svg class="icon"><use href="#i-agents"/></svg><span>Working now</span><b class="live-count" id="working-count" hidden></b></button>
+        <button type="button" data-view="catchup"><svg class="icon"><use href="#i-catchup"/></svg><span>Catch up</span></button>
         <button type="button" data-view="memory"><svg class="icon"><use href="#i-memory"/></svg><span>Memory</span><b id="memory-count" hidden></b></button>
         <button type="button" data-view="activity"><svg class="icon"><use href="#i-activity"/></svg><span>Activity</span></button>
         <button type="button" data-view="permissions"><svg class="icon"><use href="#i-shield"/></svg><span>Permissions</span></button>
@@ -125,6 +129,7 @@
         </div>
       </div>
 
+      <section class="caught-up" id="caught-up" aria-label="Since you last looked" hidden></section>
       <div class="pending" id="pending" hidden></div>
       <p class="route" id="route" hidden></p>
       <p class="notice" id="notice" role="status"></p>

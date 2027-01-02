@@ -1,0 +1,79 @@
+/* Catch up. Space, type and one mark of colour separate things, not boxes. */
+
+/* --- On the start page, after time away. --- */
+.caught-up { flex: none; position: relative; z-index: 2; margin: 12px 20px 14px; padding-left: 18px; box-shadow: inset 3px 0 var(--accent); }
+body[data-level="full"] .caught-up { margin: 30px var(--side) 74px; padding: 4px 0 4px 24px; }
+body[data-level="full"] .chat.fresh:has(.caught-up:not([hidden])) .hero { height: clamp(260px, 38vh, 420px); }
+body[data-level="panel"] .chat.fresh:has(.caught-up:not([hidden])) .composer { margin-top: 6px; }
+@media (max-height: 800px) {
+  body[data-level="full"] .chat.fresh:has(.caught-up:not([hidden])) .hero { height: 236px; }
+  body[data-level="full"] .chat.fresh:has(.caught-up:not([hidden])) .hero-state { display: none; }
+  body[data-level="full"] .caught-up { margin-top: 20px; margin-bottom: 52px; }
+}
+body:not([data-page="home"]) .caught-up { display: none; }
+.caught-when { color: var(--mute); font-size: .875rem; }
+.caught-up h3 { margin-top: 2px; font: 700 1.1875rem/1.28 var(--display); font-stretch: 110%; letter-spacing: -.02em; text-wrap: balance; }
+body[data-level="full"] .caught-up h3 { max-width: 34ch; font-size: 1.75rem; line-height: 1.16; }
+.caught-line { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 0 12px; align-items: center; max-width: 720px; margin-top: 8px; }
+.caught-up h3 + .caught-line { margin-top: 14px; }
+.caught-line b { overflow: hidden; font-weight: 520; text-overflow: ellipsis; white-space: nowrap; }
+.caught-line small { color: var(--mute); font-size: .875rem; }
+.caught-up .acts { margin-top: 14px; }
+.caught-line .mark, .caught-row .mark { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+:is(.caught-line, .caught-row)[data-state="needs"] .mark { border-radius: 0; background: var(--ask); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+:is(.caught-line, .caught-row)[data-state="failed"] .mark { border-radius: 0; background: var(--stop); clip-path: polygon(18% 0, 50% 32%, 82% 0, 100% 18%, 68% 50%, 100% 82%, 82% 100%, 50% 68%, 18% 100%, 0 82%, 32% 50%, 0 18%); }
+:is(.caught-line, .caught-row)[data-state="asked"] .mark { background: none; box-shadow: inset 0 0 0 2px var(--mute); }
+
+.caught-row.task[data-state="finished"] .mark { border-radius: 50%; }
+
+/* --- The page. --- */
+.times { display: flex; flex-wrap: wrap; gap: 6px 22px; }
+body[data-level="panel"] .times { gap: 6px 16px; }
+.time { padding: 4px 0 6px; color: var(--mute); font-size: .9375rem; box-shadow: inset 0 -2px transparent; }
+.time:hover { color: var(--text); }
+.time[aria-pressed="true"] { color: var(--text); font-weight: 620; box-shadow: inset 0 -2px var(--accent); }
+.caught-words { max-width: 30ch; margin-top: 22px; font: 740 1.375rem/1.2 var(--display); font-stretch: 112%; letter-spacing: -.024em; text-wrap: balance; }
+body[data-level="full"] .caught-words { font-size: 2rem; line-height: 1.1; }
+.caught-row .task-head { align-items: center; color: inherit; text-decoration: none; }
+.caught-row .task-head .mark { align-self: center; }
+.caught-what { display: grid; min-width: 0; gap: 1px; text-align: left; }
+.caught-what b { white-space: nowrap; }
+.caught-what span { overflow: hidden; color: var(--mute); font-size: .875rem; text-overflow: ellipsis; white-space: nowrap; }
+.caught-row div.task-head:hover b { color: inherit; }
+.caught-row.found-it { box-shadow: -14px 0 var(--bg), -17px 0 var(--accent); }
+.place.wide { grid-template-columns: minmax(12rem, auto) minmax(0, 1fr); }
+.caught-hint { max-width: 60ch; margin-top: 36px; }
+
+/* --- When it happened. --- */
+.caught-chart { position: relative; margin: 26px 0 0; }
+.caught-chart svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+.caught-chart .grid { stroke: var(--line-2); stroke-width: 1; opacity: .55; }
+.caught-chart .tick { fill: var(--mute); font: 12px var(--body, inherit); font-variant-numeric: tabular-nums; }
+.caught-chart .lane { fill: var(--text); font: 560 13px var(--body, inherit); }
+.caught-chart .on { stroke: color-mix(in oklab, var(--text) 34%, var(--bg)); stroke-width: 2; }
+.caught-chart .off { stroke: var(--mute); stroke-width: 2; stroke-dasharray: 2 5; }
+.caught-chart .reach { fill: transparent; stroke: none; }
+.ending { cursor: pointer; outline: 0; }
+.ending circle, .ending path { stroke: var(--bg); stroke-width: 2; paint-order: stroke; }
+.ending[data-state="finished"] circle { fill: var(--accent); }
+.ending[data-state="needs"] path { fill: var(--ask); }
+.ending[data-state="failed"] path { fill: none; stroke: var(--stop); stroke-width: 3; stroke-linecap: round; }
+.ending[data-state="asked"] circle { fill: var(--bg); stroke: var(--mute); }
+.ending:is(:hover, :focus-visible) :is(circle, path) { stroke: var(--text); }
+.caught-tip { position: absolute; z-index: 3; max-width: 300px; padding: 8px 11px; border-radius: 5px; background: var(--text); color: var(--bg); font-size: .8125rem; line-height: 1.4; pointer-events: none; }
+.caught-tip b, .caught-tip span { display: block; }
+.caught-key { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 8px; color: var(--mute); font-size: .8125rem; }
+.caught-key span { display: inline-flex; align-items: center; gap: 7px; }
+.caught-key .ending { cursor: default; }
+.was-off i { width: 18px; border-top: 2px dashed var(--mute); }
+
+/* --- A job for another computer. --- */
+.give { margin-top: 10px; padding-left: 14px; }
+.give > button { padding: 6px 0; }
+.give-form { display: grid; gap: 12px; max-width: 620px; padding: 8px 0 4px; }
+.give-form textarea { width: 100%; min-height: 62px; padding: 8px 0; resize: vertical; border: 0; border-bottom: 1.5px solid var(--line-2); outline: 0; background: none; color: inherit; font: inherit; }
+.give-form textarea:focus { border-color: var(--accent); }
+.give-row { display: flex; flex-wrap: wrap; gap: 10px 26px; align-items: center; }
+.give-row label { display: inline-flex; gap: 8px; align-items: baseline; color: var(--mute); font-size: .9375rem; }
+.give-row select { padding: 3px 2px; border: 0; border-bottom: 1.5px solid var(--line-2); background: var(--bg); color: var(--text); font: inherit; }
+@media (max-width: 560px) { .place.wide { grid-template-columns: 1fr; } .caught-words { font-size: 1.25rem; } }

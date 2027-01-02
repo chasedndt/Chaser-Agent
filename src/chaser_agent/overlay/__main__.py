@@ -12,10 +12,10 @@ from chaser_agent.overlay.launcher import connect
 
 
 def main(argv: list[str]) -> int:
-    if not argv or argv[0] != "connect" or set(argv[1:]) - {"--no-start"} or sys.stdout.isatty():
+    if not argv or argv[0] != "connect" or set(argv[1:]) - {"--no-start", "--revive"} or sys.stdout.isatty():
         print("This is for the overlay program. Start the overlay with: chaser overlay", file=sys.stderr)
         return 2
-    print(json.dumps(connect(may_start="--no-start" not in argv)))
+    print(json.dumps(connect(may_start=not {"--no-start", "--revive"} & set(argv), may_revive="--revive" in argv)))
     return 0
 
 

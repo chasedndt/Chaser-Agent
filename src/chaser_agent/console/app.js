@@ -781,6 +781,7 @@
     if (said.did === 'not_mine') return false;
     if (said.did === 'ask') fill(text, said.words);  // something's missing: your words stay in the box to finish
     else $('notice').textContent = said.words;
+    if (said.open === 'catchup') panel.catchUp(said.when);
     if (panel.shown() === 'mind') panel.open('mind');
     return said.did === 'ask' ? 'ask' : true;
   }
@@ -1475,6 +1476,7 @@
     }
     setOpen(false);
     panel.begin({ api, select, fill, openFile, home: closeSettings, opening: () => { setOpen(true); closeSettings(); }, page, settings: (tab) => openSettings(tab, false) });
+    panel.caughtUp();
     voice.begin({
       api, tell, fill, keycaps, keys: talkKeys,
       sound: (path, body) => ask(path, body).then((response) => response.blob()),

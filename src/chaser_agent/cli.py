@@ -346,6 +346,11 @@ def run_serve_command(args: argparse.Namespace) -> int:
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, _asked_to_stop)
     why = "asked to stop"
+    keeper = None
+    if agent is not None:
+        from chaser_agent.catch_up import Keeper
+
+        keeper = Keeper(agent, server.server_port).start()
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
@@ -354,6 +359,8 @@ def run_serve_command(args: argparse.Namespace) -> int:
         why = f"stopped by an error: {type(exc).__name__}"
         raise
     finally:
+        if keeper is not None:
+            keeper.stop()
         server.server_close()
         record.stopped(why)
     return 0
